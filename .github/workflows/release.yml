@@ -37,81 +37,92 @@ jobs:
           $version = "${{ github.ref_name }}".TrimStart("v", "V")
           .\scripts\package-windows.ps1 -Version $version -Target "x86_64-pc-windows-msvc"
 
-      - name: Assemble release changelog from git updates
+      - name: Assemble release notes
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
           $version = $tag.TrimStart("v", "V")
+          $setupName = "LumoraIsland-Setup-$version.exe"
+          $portableName = "LumoraIsland-Portable-$version.exe"
+
+          $setupHash = (Get-FileHash "releases/windows/$setupName" -Algorithm SHA256).Hash.ToLower()
+          $portableHash = (Get-FileHash "releases/windows/$portableName" -Algorithm SHA256).Hash.ToLower()
+
           $prevTag = git describe --tags --abbrev=0 "$tag^" 2>$null
           $hasPrev = ($LASTEXITCODE -eq 0) -and (-not [string]::IsNullOrWhiteSpace($prevTag))
-          $range = if ($hasPrev) { "$prevTag..$tag" } else { "$tag" }
-
-          $rawSubjects = @(git log $range --no-merges --pretty=format:"%s" | Where-Object {
-            -not [string]::IsNullOrWhiteSpace($_) -and ($_ -notmatch '^chore\(release\):')
-          })
-
-          $features = New-Object System.Collections.Generic.List[string]
-          $fixes = New-Object System.Collections.Generic.List[string]
-          $updates = New-Object System.Collections.Generic.List[string]
-
-          foreach ($msg in $rawSubjects) {
-            if ($msg -match '^feat(\([^)]+\))?:\s*(.+)$') {
-              $features.Add("- $($Matches[2])")
-            } elseif ($msg -match '^fix(\([^)]+\))?:\s*(.+)$') {
-              $fixes.Add("- $($Matches[2])")
-            } elseif ($msg -match '^[a-z]+(\([^)]+\))?:\s*(.+)$') {
-              $updates.Add("- $($Matches[2])")
-            } else {
-              $updates.Add("- $msg")
-            }
-          }
 
           $lines = New-Object System.Collections.Generic.List[string]
           $lines.Add("## Lumora Island $tag")
           $lines.Add("**Every edge. Alive in real time.**  |  Built by **CODE & CHAOS**")
           $lines.Add("")
 
-          if ($hasPrev) {
+          if (-not $hasPrev) {
+            # Inaugural public release summary
+            $lines.Add('Hardware-accelerated adaptive notch and live status surface for Windows 10 and Windows 11, crafted natively in Rust with zero telemetry and zero cloud dependencies.')
+            $lines.Add('')
+            $lines.Add('### Highlights')
+            $lines.Add('- **Adaptive Geometry**: Notch, Floating Pill, and Windows 11 silhouettes across 6 screen edges with per-monitor DPI scaling.')
+            $lines.Add('- **Media & Live Spectrum**: Windows playback transport, album artwork, multi-source dock, and WASAPI audio visualizers (`Bars`, `Orb`, `Plasma`, `LED`).')
+            $lines.Add('- **System HUDs & Sensors**: Volume, brightness, battery, Bluetooth battery, Caps/Num Lock, DND, Mic/Cam privacy dots, countdown timers, clipboard history, and hardware stats.')
+            $lines.Add('- **Themes & Material Depth**: 8 Lumora palettes (`Lumora Obsidian` through `Lumora Porcelain`), custom hex accents, and DWM blur/acrylic backdrops.')
+            $lines.Add('- **Dual Windows Packaging**: Branded Setup Installer/Uninstaller and standalone single-file Portable executable.')
+            $lines.Add('')
+          } else {
+            $range = "$prevTag..$tag"
+            $rawSubjects = @(git log $range --no-merges --pretty=format:"%s" | Where-Object {
+              -not [string]::IsNullOrWhiteSpace($_) -and ($_ -notmatch '^chore\(release\):')
+            })
+
+            $features = New-Object System.Collections.Generic.List[string]
+            $fixes = New-Object System.Collections.Generic.List[string]
+            $updates = New-Object System.Collections.Generic.List[string]
+
+            foreach ($msg in $rawSubjects) {
+              if ($msg -match '^feat(\([^)]+\))?:\s*(.+)$') {
+                $features.Add("- $($Matches[2])")
+              } elseif ($msg -match '^fix(\([^)]+\))?:\s*(.+)$') {
+                $fixes.Add("- $($Matches[2])")
+              } elseif ($msg -match '^[a-z]+(\([^)]+\))?:\s*(.+)$') {
+                $updates.Add("- $($Matches[2])")
+              } else {
+                $updates.Add("- $msg")
+              }
+            }
+
             $lines.Add("Changes since ``$prevTag``:")
             $lines.Add("")
+
+            if ($features.Count -gt 0) {
+              $lines.Add("### New Features")
+              $lines.AddRange($features)
+              $lines.Add("")
+            }
+
+            if ($fixes.Count -gt 0) {
+              $lines.Add("### Fixes & Stability")
+              $lines.AddRange($fixes)
+              $lines.Add("")
+            }
+
+            if ($updates.Count -gt 0) {
+              $lines.Add("### Updates & Improvements")
+              $lines.AddRange($updates)
+              $lines.Add("")
+            }
           }
 
-          if ($features.Count -gt 0) {
-            $lines.Add("### New Features")
-            $lines.AddRange($features)
-            $lines.Add("")
-          }
-
-          if ($fixes.Count -gt 0) {
-            $lines.Add("### Fixes & Stability")
-            $lines.AddRange($fixes)
-            $lines.Add("")
-          }
-
-          if ($updates.Count -gt 0) {
-            $lines.Add("### Updates & Improvements")
-            $lines.AddRange($updates)
-            $lines.Add("")
-          }
-
-          if ($features.Count -eq 0 -and $fixes.Count -eq 0 -and $updates.Count -eq 0) {
-            $lines.Add("### Updates")
-            $lines.Add("- Release build for ``$tag``.")
-            $lines.Add("")
-          }
-
-          $setupHash = (Get-Content "releases/windows/LumoraIsland-Setup-$version.exe.sha256" -Raw).Trim()
-          $portableHash = (Get-Content "releases/windows/LumoraIsland-Portable-$version.exe.sha256" -Raw).Trim()
-
-          $lines.Add("### Windows Deliverables & Checksums")
-          $lines.Add("- **Setup Installer**: ``LumoraIsland-Setup-$version.exe``")
-          $lines.Add("- **Standalone Portable**: ``LumoraIsland-Portable-$version.exe``")
-          $lines.Add("- **Portable Zip Bundle**: ``LumoraIsland-Portable-Bundle-$version.zip``")
+          $lines.Add("### Downloads")
+          $lines.Add("- **Setup Installer**: ``$setupName``")
+          $lines.Add("- **Portable**: ``$portableName``")
+          $lines.Add("")
+          $lines.Add("<details>")
+          $lines.Add("<summary>SHA-256 Checksums</summary>")
           $lines.Add("")
           $lines.Add("``````text")
-          $lines.Add($setupHash)
-          $lines.Add($portableHash)
+          $lines.Add("$setupHash  $setupName")
+          $lines.Add("$portableHash  $portableName")
           $lines.Add("``````")
+          $lines.Add("</details>")
 
           $lines | Set-Content -Path "release_notes.md" -Encoding UTF8
 
@@ -122,7 +133,4 @@ jobs:
           body_path: release_notes.md
           files: |
             releases/windows/LumoraIsland-Setup-*.exe
-            releases/windows/LumoraIsland-Setup-*.exe.sha256
             releases/windows/LumoraIsland-Portable-*.exe
-            releases/windows/LumoraIsland-Portable-*.exe.sha256
-            releases/windows/LumoraIsland-Portable-Bundle-*.zip

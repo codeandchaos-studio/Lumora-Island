@@ -5,7 +5,7 @@
     Compiles lumora-core, lumora-overlay, lumora-control, and lumora-setup in
     optimized release mode (opt-level=3, LTO, single codegen unit, stripped symbols),
     verifies core unit tests, and outputs versioned Setup Installer and Standalone
-    Portable executables plus SHA-256 checksums under releases/windows/.
+    Portable executables under releases/windows/.
 #>
 param(
     [string]$Version = "",
@@ -65,32 +65,21 @@ try {
 
     $setupName = "LumoraIsland-Setup-$Version.exe"
     $portableName = "LumoraIsland-Portable-$Version.exe"
-    $bundleName = "LumoraIsland-Portable-Bundle-$Version.zip"
 
     $setupOut = Join-Path $releaseDir $setupName
     $portableOut = Join-Path $releaseDir $portableName
-    $bundleOut = Join-Path $releaseDir $bundleName
 
     Copy-Item (Join-Path $targetBinDir "lumora-setup.exe") $setupOut -Force
     Copy-Item (Join-Path $targetBinDir "lumora-control.exe") $portableOut -Force
 
-    $portableStage = Join-Path $RepoRoot "dist\portable"
-    if (Test-Path $portableStage) { Remove-Item $portableStage -Recurse -Force }
-    New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
-    Copy-Item $portableOut (Join-Path $portableStage $portableName) -Force
-    New-Item -ItemType File -Force -Path (Join-Path $portableStage "lumora.portable") | Out-Null
-
-    Compress-Archive -Path (Join-Path $portableStage "*") -DestinationPath $bundleOut -Force
-
     $setupHash = (Get-FileHash $setupOut -Algorithm SHA256).Hash.ToLower()
-    "$setupHash  $setupName" | Out-File -Encoding ascii "$setupOut.sha256"
-
     $portableHash = (Get-FileHash $portableOut -Algorithm SHA256).Hash.ToLower()
-    "$portableHash  $portableName" | Out-File -Encoding ascii "$portableOut.sha256"
 
     Write-Host ""
     Write-Host "==> Packaged Lumora Island v$Version deliverables:"
     Get-ChildItem -Path $releaseDir | Select-Object Name, Length | Format-Table -AutoSize
+    Write-Host "SHA-256 ($setupName): $setupHash"
+    Write-Host "SHA-256 ($portableName): $portableHash"
 }
 finally {
     Pop-Location
