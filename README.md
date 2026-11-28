@@ -3,78 +3,67 @@
   <br />
   <h3>LUMORA ISLAND</h3>
   <p><strong>Every edge. Alive in real time.</strong></p>
-  <p>Native Windows Top-Edge Notch &amp; Control Center by <strong>CODE &amp; CHAOS</strong> (<code>we build stuff.</code>)</p>
+  <p>Independent Desktop Utility by <strong>CODE &amp; CHAOS</strong> (<code>we build stuff.</code>)</p>
 
   <p>
     <img src="https://img.shields.io/badge/STUDIO-CODE%20%26%20CHAOS-272321?style=flat-square&labelColor=862F29" alt="Studio" />
-    <img src="https://img.shields.io/badge/PLATFORM-WINDOWS%2010%20%2F%2011-C84435?style=flat-square&labelColor=272321" alt="Platform" />
-    <img src="https://img.shields.io/badge/ARCHITECTURE-LOCAL--FIRST-272321?style=flat-square&labelColor=C84435" alt="Architecture" />
+    <img src="https://img.shields.io/badge/TARGET-WINDOWS%2010%20%2F%2011-C84435?style=flat-square&labelColor=272321" alt="Target" />
+    <img src="https://img.shields.io/badge/TELEMETRY-ZERO-272321?style=flat-square&labelColor=C84435" alt="Telemetry" />
     <img src="https://img.shields.io/badge/PRICE-%240.00%20FREE%20FOREVER-F3E9D8?style=flat-square&labelColor=272321" alt="Price" />
   </p>
 </div>
 
 ```text
 +-----------------------------------------------------------------------------+
-|  CODE & CHAOS // RELEASE TERMINAL                                           |
+|  CODE & CHAOS // PRODUCT OVERVIEW                                           |
 +-----------------------------------------------------------------------------+
-|  PRODUCT       : Lumora Island (v1.0.0)                                     |
+|  PRODUCT       : Lumora Island                                              |
 |  TAGLINE       : Every edge. Alive in real time.                            |
-|  COLLECTIVE    : Three Developers (Independent Studio)                      |
+|  MAINTAINERS   : CODE & CHAOS (Three Developers)                            |
 |  TARGET        : Windows 10 (1803+) & Windows 11 (x64)                      |
-|  DELIVERABLES  : LumoraIsland-Setup-1.0.0.exe / LumoraIsland-Portable-1.0.0.exe |
-|  TELEMETRY     : Zero (Local-First Execution)                               |
+|  TELEMETRY     : Zero (100% Local-First Execution)                          |
+|  DELIVERABLES  : Setup Installer (.exe) & Standalone Portable (.exe)        |
 +-----------------------------------------------------------------------------+
 ```
 
-> [!IMPORTANT]
-> Lumora Island runs completely on your machine with zero cloud accounts, zero telemetry SDKs, and zero background tracking. Optional network lookup modules ship disabled by default and never transmit diagnostic or usage data.
-
 ## Overview
 
-Lumora Island turns the top display bezel beneath your camera or screen edge into a responsive hardware-accelerated status surface. Built natively in Rust on Win32, Direct2D, DirectWrite, and WinRT, the overlay stays lightweight while reacting instantaneously to media playback, audio spectrum activity, system volume, display brightness, Bluetooth battery telemetry, notifications, clipboard history, hardware sensors, and active timers.
+**Lumora Island** turns the top screen bezel beneath your webcam or display edge into a live, responsive desktop status surface. It keeps media controls, real-time audio spectrum feedback, system alerts, hardware monitors, and quick utilities pinned cleanly out of the way until you need them.
 
-> [!NOTE]
-> Installation starts the floating notch immediately and registers a companion desktop Control Center for adjusting geometry, monitor anchoring, theme palettes, motion physics, and module behavior.
+Lumora Island is crafted by **CODE & CHAOS** (`we build stuff.`), an independent collective of three developers building fast, local-first desktop utilities that remain completely free forever with zero accounts, zero subscriptions, and zero advertisements.
+
+> [!IMPORTANT]
+> **Zero Telemetry & Local-First Privacy:** Lumora Island executes entirely on your own Windows PC. It contains no analytics SDKs, no tracking endpoints, no background phone-home scripts, and no account login gates.
 
 ## Specifications
 
 | Specification | Detail |
 | :--- | :--- |
-| **User Cost** | `$0.00` Free Forever (Zero Subscriptions, Zero Ads) |
-| **Telemetry** | Zero SDKs, Zero Background Endpoints, Zero Tracking |
-| **Architecture** | Local-First Native Win32 / Direct2D / WinRT Engine |
-| **Maintainers** | Three Developers (`CODE & CHAOS`) |
-| **Packaging** | Branded Setup Installer (`.exe`) & Standalone Portable (`.exe`) |
-| **Distribution** | GitHub Releases, Portable Archive, Microsoft Store Ready (MSIX) |
+| **Product** | Lumora Island (`Every edge. Alive in real time.`) |
+| **Made By** | CODE & CHAOS (Independent Collective of Three Developers) |
+| **Target** | Windows 10 (1803+) & Windows 11 (`x64`) |
+| **Telemetry** | Zero Telemetry, Zero Trackers, Zero Cloud Dependencies |
+| **Deliverables** | Branded Setup Installer (`.exe`) & Standalone Portable Binary (`.exe`) |
+| **User Cost** | `$0.00` Free Forever (Zero Paid Tiers, Zero Subscriptions) |
 | **License** | Code & Chaos Source-Available View-Only License |
 
-## Key Capabilities
+## Key Features & Capabilities
 
-- **Adaptive Geometry & Anchoring**: Switch between Top-Edge Notch, Floating Pill, and Windows 11 silhouettes across 6 screen anchors with per-monitor DPI scaling and independent expanded offsets.
-- **Media Control & Live Spectrum**: Integrates with Windows System Media Transport Controls for artwork, playback transport, scrubbing, multi-source switching, and real-time WASAPI loopback audio visualizers (`Bars`, `Orb`, `Plasma`, `LED`).
-- **System HUDs & Hardware Telemetry**: Displays Volume, Mute, Brightness, Battery state, Bluetooth device battery, Caps/Num Lock state, Do Not Disturb status, Mic/Camera privacy indicators, Countdown Timers, Clipboard previews, and CPU/GPU/RAM/Disk/Network metrics.
-- **Theme Studio & Material Depth**: Ships with **Lumora Obsidian** plus seven tuned palettes (`Lumora Graphite`, `Lumora Slate`, `Lumora Nord`, `Lumora Evergreen`, `Lumora Espresso`, `Lumora Cobalt Ice`, `Lumora Porcelain`), custom hex overrides, DWM blur/acrylic backdrop composition, and contour border modes.
-- **Dual Windows Packaging**: Includes a custom-branded Setup Installer (with Desktop shortcut, Start Menu entry, and branded Uninstaller) alongside a zero-install Portable executable.
+- **Adaptive Notch & Surface Geometry**: Switch smoothly between Notch, Floating Pill, and Windows 11 silhouettes across six display anchors with per-monitor DPI scaling and custom offsets.
+- **Media Transport & Live Audio Spectrum**: Displays active track metadata, album art, playback transport, multi-source switching, and real-time audio visualizers (`Bars`, `Orb`, `Plasma`, `LED`).
+- **System HUDs & Live Monitors**: Reacts instantly to volume, brightness, battery state, Bluetooth battery telemetry, Caps/Num Lock, Do Not Disturb, mic and camera privacy indicators, timers, clipboard previews, and CPU/GPU/RAM/disk/network metrics.
+- **Lumora Theme Studio & Material Depth**: Includes **Lumora Obsidian** alongside seven curated palettes (`Lumora Graphite`, `Lumora Slate`, `Lumora Nord`, `Lumora Evergreen`, `Lumora Espresso`, `Lumora Cobalt Ice`, `Lumora Porcelain`), custom color overrides, backdrop material depth, and contour border modes.
+- **Dual Windows Deliverables**: Distributed both as a custom-branded Setup Installer (with Desktop shortcut, Start Menu registration, and clean Uninstaller) and as a zero-install Standalone Portable executable for any folder or USB drive.
 
-> [!TIP]
-> Portable users can drop `lumora.portable` next to the executable to keep all settings strictly inside the application directory for USB drive usage.
+> [!NOTE]
+> Portable users can keep an empty `lumora.portable` file next to the executable so all configuration remains strictly self-contained inside that folder.
 
-## Build & Release Packaging
+## Future Builds
 
-Lumora Island is built in native Rust (`Win32`, `Direct2D`, `DirectWrite`, `WinRT`) with workspace release optimizations (`opt-level = 3`, link-time optimization, single codegen unit, symbol stripping, and `panic = "abort"`).
-
-```powershell
-# Run core tests and produce versioned Setup Installer + Portable deliverables
-.\scripts\package-windows.ps1
-```
-
-Packaged outputs in `releases/windows/`:
-- `LumoraIsland-Setup-1.0.0.exe` (and `.sha256` checksum)
-- `LumoraIsland-Portable-1.0.0.exe` (and `.sha256` checksum)
-- `LumoraIsland-Portable-Bundle-1.0.0.zip`
-
-Pushing a semantic version tag (`v*.*.*`) automatically triggers [.github/workflows/release.yml](.github/workflows/release.yml) to compile, package, checksum, and attach the release binaries to GitHub Releases.
+- **Cross-Platform Builds**: Native macOS (`.dmg`) and Linux (`.AppImage` and tarball) editions under active studio engineering.
+- **Microsoft Store Package**: Packaged MSIX distribution alongside direct GitHub Releases.
+- **Upcoming v1.1+ Modules**: Optional weather forecast cards, synced lyrics view, quick lookup drawer, persistent file shelf, and live frame-rate monitor.
 
 ## License
 
-This repository is governed by the **CODE & CHAOS Source-Available View-Only License** (`LICENSE`). All rights reserved.
+This software is published under the **CODE & CHAOS Source-Available View-Only License** ([LICENSE](LICENSE)). All rights reserved.
