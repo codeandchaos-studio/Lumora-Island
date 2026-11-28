@@ -48,8 +48,9 @@ jobs:
           $setupHash = (Get-FileHash "releases/windows/$setupName" -Algorithm SHA256).Hash.ToLower()
           $portableHash = (Get-FileHash "releases/windows/$portableName" -Algorithm SHA256).Hash.ToLower()
 
-          $prevTag = git describe --tags --abbrev=0 "$tag^" 2>$null
-          $hasPrev = ($LASTEXITCODE -eq 0) -and (-not [string]::IsNullOrWhiteSpace($prevTag))
+          $allTags = @(git tag --list "v*.*.*" --sort=-v:refname)
+          $prevTag = $allTags | Where-Object { $_ -ne $tag } | Select-Object -First 1
+          $hasPrev = -not [string]::IsNullOrWhiteSpace($prevTag)
 
           $lines = New-Object System.Collections.Generic.List[string]
           $lines.Add("## Lumora Island $tag")
