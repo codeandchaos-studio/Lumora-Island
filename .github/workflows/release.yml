@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -35,11 +37,89 @@ jobs:
           $version = "${{ github.ref_name }}".TrimStart("v", "V")
           .\scripts\package-windows.ps1 -Version $version -Target "x86_64-pc-windows-msvc"
 
+      - name: Assemble release changelog from git updates
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart("v", "V")
+          $prevTag = git describe --tags --abbrev=0 "$tag^" 2>$null
+          $hasPrev = ($LASTEXITCODE -eq 0) -and (-not [string]::IsNullOrWhiteSpace($prevTag))
+          $range = if ($hasPrev) { "$prevTag..$tag" } else { "$tag" }
+
+          $rawSubjects = @(git log $range --no-merges --pretty=format:"%s" | Where-Object {
+            -not [string]::IsNullOrWhiteSpace($_) -and ($_ -notmatch '^chore\(release\):')
+          })
+
+          $features = New-Object System.Collections.Generic.List[string]
+          $fixes = New-Object System.Collections.Generic.List[string]
+          $updates = New-Object System.Collections.Generic.List[string]
+
+          foreach ($msg in $rawSubjects) {
+            if ($msg -match '^feat(\([^)]+\))?:\s*(.+)$') {
+              $features.Add("- $($Matches[2])")
+            } elseif ($msg -match '^fix(\([^)]+\))?:\s*(.+)$') {
+              $fixes.Add("- $($Matches[2])")
+            } elseif ($msg -match '^[a-z]+(\([^)]+\))?:\s*(.+)$') {
+              $updates.Add("- $($Matches[2])")
+            } else {
+              $updates.Add("- $msg")
+            }
+          }
+
+          $lines = New-Object System.Collections.Generic.List[string]
+          $lines.Add("## Lumora Island $tag")
+          $lines.Add("**Every edge. Alive in real time.**  |  Built by **CODE & CHAOS**")
+          $lines.Add("")
+
+          if ($hasPrev) {
+            $lines.Add("Changes since ``$prevTag``:")
+            $lines.Add("")
+          }
+
+          if ($features.Count -gt 0) {
+            $lines.Add("### New Features")
+            $lines.AddRange($features)
+            $lines.Add("")
+          }
+
+          if ($fixes.Count -gt 0) {
+            $lines.Add("### Fixes & Stability")
+            $lines.AddRange($fixes)
+            $lines.Add("")
+          }
+
+          if ($updates.Count -gt 0) {
+            $lines.Add("### Updates & Improvements")
+            $lines.AddRange($updates)
+            $lines.Add("")
+          }
+
+          if ($features.Count -eq 0 -and $fixes.Count -eq 0 -and $updates.Count -eq 0) {
+            $lines.Add("### Updates")
+            $lines.Add("- Release build for ``$tag``.")
+            $lines.Add("")
+          }
+
+          $setupHash = (Get-Content "releases/windows/LumoraIsland-Setup-$version.exe.sha256" -Raw).Trim()
+          $portableHash = (Get-Content "releases/windows/LumoraIsland-Portable-$version.exe.sha256" -Raw).Trim()
+
+          $lines.Add("### Windows Deliverables & Checksums")
+          $lines.Add("- **Setup Installer**: ``LumoraIsland-Setup-$version.exe``")
+          $lines.Add("- **Standalone Portable**: ``LumoraIsland-Portable-$version.exe``")
+          $lines.Add("- **Portable Zip Bundle**: ``LumoraIsland-Portable-Bundle-$version.zip``")
+          $lines.Add("")
+          $lines.Add("``````text")
+          $lines.Add($setupHash)
+          $lines.Add($portableHash)
+          $lines.Add("``````")
+
+          $lines | Set-Content -Path "release_notes.md" -Encoding UTF8
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: Lumora Island ${{ github.ref_name }}
-          generate_release_notes: true
+          body_path: release_notes.md
           files: |
             releases/windows/LumoraIsland-Setup-*.exe
             releases/windows/LumoraIsland-Setup-*.exe.sha256

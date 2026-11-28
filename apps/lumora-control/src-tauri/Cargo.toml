@@ -1,9 +1,9 @@
 [package]
 name = "lumora-control"
-version = "1.0.0"
-edition = "2021"
-authors = ["CODE & CHAOS"]
-license = "LicenseRef-CodeAndChaos-ViewOnly"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
 
 [dependencies]
 lumora-core = { path = "../../../crates/lumora-core" }
