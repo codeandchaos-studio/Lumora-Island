@@ -126,6 +126,25 @@ jobs:
 
           $lines | Set-Content -Path "release_notes.md" -Encoding UTF8
 
+      - name: Prune stale release assets if re-releasing tag
+        shell: pwsh
+        run: |
+          $headers = @{
+            Authorization          = "Bearer ${{ secrets.GITHUB_TOKEN }}"
+            Accept                 = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+          $baseUrl = "${{ github.api_url }}/repos/${{ github.repository }}"
+          try {
+            $rel = Invoke-RestMethod -Uri "$baseUrl/releases/tags/${{ github.ref_name }}" -Headers $headers -Method Get
+            foreach ($asset in $rel.assets) {
+              Write-Host "Removing previous asset: $($asset.name)"
+              Invoke-RestMethod -Uri "$baseUrl/releases/assets/$($asset.id)" -Headers $headers -Method Delete | Out-Null
+            }
+          } catch {
+            Write-Host "No existing release assets to remove for ${{ github.ref_name }}."
+          }
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
