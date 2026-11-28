@@ -1,0 +1,110 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemePalette {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub subtitle: &'static str,
+    pub bg_hex: &'static str,
+    pub fg_hex: &'static str,
+    pub secondary_hex: &'static str,
+    pub border_hex: &'static str,
+    pub accent_hex: &'static str,
+    pub is_light: bool,
+}
+
+/// Curated built-in themes. Lumora Obsidian anchors the default brand aesthetic.
+pub const THEME_PALETTES: &[ThemePalette] = &[
+    ThemePalette {
+        id: "lumora-obsidian",
+        name: "Lumora Obsidian",
+        subtitle: "Deep obsidian void with electric cyan-cobalt rim",
+        bg_hex: "#06080E",
+        fg_hex: "#F1F5F9",
+        secondary_hex: "#94A3B8",
+        border_hex: "#1B3B78",
+        accent_hex: "#22D3EE",
+        is_light: false,
+    },
+    ThemePalette {
+        id: "graphite",
+        name: "Lumora Graphite",
+        subtitle: "Neutral studio carbon with crisp monochrome contrast",
+        bg_hex: "#18191C",
+        fg_hex: "#F8FAFC",
+        secondary_hex: "#A1A7B3",
+        border_hex: "#30333B",
+        accent_hex: "#38BDF8",
+        is_light: false,
+    },
+    ThemePalette {
+        id: "slate",
+        name: "Lumora Slate",
+        subtitle: "Cool midnight navy surface for low-glare setups",
+        bg_hex: "#101724",
+        fg_hex: "#E9EFF7",
+        secondary_hex: "#92A3BA",
+        border_hex: "#233046",
+        accent_hex: "#1D63FF",
+        is_light: false,
+    },
+    ThemePalette {
+        id: "nord",
+        name: "Lumora Nord",
+        subtitle: "Arctic slate gray with frosted ice accents",
+        bg_hex: "#2B313C",
+        fg_hex: "#ECEFF4",
+        secondary_hex: "#A7B0C0",
+        border_hex: "#3D4555",
+        accent_hex: "#88C0D0",
+        is_light: false,
+    },
+    ThemePalette {
+        id: "evergreen",
+        name: "Lumora Evergreen",
+        subtitle: "Forest obsidian with mint-emerald highlights",
+        bg_hex: "#0B1512",
+        fg_hex: "#E4F1EA",
+        secondary_hex: "#8BAE9D",
+        border_hex: "#1B2E26",
+        accent_hex: "#34D399",
+        is_light: false,
+    },
+    ThemePalette {
+        id: "espresso",
+        name: "Lumora Espresso",
+        subtitle: "Warm dark roast with amber copper framing",
+        bg_hex: "#1A1411",
+        fg_hex: "#F6EEE7",
+        secondary_hex: "#B7A395",
+        border_hex: "#31251F",
+        accent_hex: "#F59E0B",
+        is_light: false,
+    },
+    ThemePalette {
+        id: "cobalt-ice",
+        name: "Lumora Cobalt Ice",
+        subtitle: "High-contrast sapphire frame with bright telemetry",
+        bg_hex: "#081226",
+        fg_hex: "#F0F6FF",
+        secondary_hex: "#8FB3E8",
+        border_hex: "#1E4B9E",
+        accent_hex: "#60A5FA",
+        is_light: false,
+    },
+    ThemePalette {
+        id: "porcelain",
+        name: "Lumora Porcelain (Light)",
+        subtitle: "Daylight frosted surface with deep slate ink",
+        bg_hex: "#F3F6FA",
+        fg_hex: "#111827",
+        secondary_hex: "#526074",
+        border_hex: "#D2DBE8",
+        accent_hex: "#1D63FF",
+        is_light: true,
+    },
+];
+
+pub fn find_theme(id: &str) -> Option<&'static ThemePalette> {
+    THEME_PALETTES.iter().find(|t| t.id.eq_ignore_ascii_case(id))
+}

@@ -1,0 +1,30 @@
+//! Studio and product constants for Lumora Island.
+
+pub const STUDIO_NAME: &str = "CODE & CHAOS";
+pub const STUDIO_TAGLINE: &str = "we build stuff.";
+pub const STUDIO_TEAM_SUMMARY: &str = "Independent collective of three developers";
+pub const PRODUCT_NAME: &str = "Lumora Island";
+pub const PRODUCT_TAGLINE: &str = "Every edge. Alive in real time.";
+pub const PRODUCT_DESCRIPTION: &str = "Every edge. Alive in real time. Native adaptive desktop notch and live status surface for Windows.";
+pub const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const LICENSE_SUMMARY: &str = "Code & Chaos Source-Available View-Only License (All Rights Reserved)";
+
+pub const APP_DATA_DIR_NAME: &str = "LumoraIsland";
+pub const INSTALL_DIR_NAME: &str = "Lumora Island";
+pub const SETTINGS_FILE_NAME: &str = "settings.json";
+pub const PORTABLE_MARKER_NAME: &str = "lumora.portable";
+
+pub const OVERLAY_MUTEX_NAME: &str = "Local\\LumoraIslandOverlayMutex";
+pub const CONTROL_MUTEX_NAME: &str = "Local\\LumoraIslandControlMutex";
+pub const SETTINGS_EVENT_NAME: &str = "Local\\LumoraIslandSettingsChanged";
+pub const CONTROL_WAKE_EVENT_NAME: &str = "Local\\LumoraIslandControlWake";
+pub const TOGGLE_VISIBILITY_EVENT_NAME: &str = "Local\\LumoraIslandToggleVisibility";
+
+pub const STARTUP_REG_VALUE: &str = "LumoraIsland";
+pub const UNINSTALL_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LumoraIsland";
+
+pub const BRAND_OBSIDIAN_HEX: &str = "#05070B";
+pub const BRAND_SURFACE_HEX: &str = "#0B101B";
+pub const BRAND_COBALT_HEX: &str = "#1D63FF";
+pub const BRAND_CYAN_HEX: &str = "#22D3EE";
+pub const BRAND_ICE_TEXT_HEX: &str = "#F1F5F9";

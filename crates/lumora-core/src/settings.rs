@@ -1,0 +1,385 @@
+use serde::{Deserialize, Serialize};
+
+use crate::color::RgbaColor;
+use crate::themes::{THEME_PALETTES, find_theme};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Position {
+    TopCenter,
+    TopLeft,
+    TopRight,
+    BottomCenter,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Position {
+    pub fn is_bottom(self) -> bool {
+        matches!(self, Self::BottomCenter | Self::BottomLeft | Self::BottomRight)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShapeStyle {
+    Notch,
+    Pill,
+    Win11,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccentMode {
+    Auto,
+    System,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnimationStyle {
+    Smooth,
+    Default,
+    Bouncy,
+    Snappy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProgressStyle {
+    Slim,
+    Wavy,
+    Squiggle,
+    Bar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpectrumStyle {
+    Bars,
+    Orb,
+    Plasma,
+    Led,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackdropMaterial {
+    None,
+    Blur,
+    Acrylic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContourBorderMode {
+    Default,
+    Auto,
+    Borderless,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockFormat {
+    System,
+    #[serde(rename = "12h")]
+    Hour12,
+    #[serde(rename = "24h")]
+    Hour24,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CalendarAccent {
+    Cobalt,
+    Accent,
+    System,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    // Master toggle
+    pub enabled: bool,
+
+    // Placement & Geometry
+    pub position: Position,
+    /// 0 = Primary display, -1 = Follow cursor, 1..N = Monitor index
+    pub target_monitor: i32,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub separate_expanded_offset_y: bool,
+    pub offset_y_expanded: i32,
+    pub shape_style: ShapeStyle,
+    pub size_scale: f32,
+    pub auto_dpi_scale: bool,
+    pub contour_border_mode: ContourBorderMode,
+    pub border_merged_mode: bool,
+
+    // Theme & Material
+    pub theme_preset: String,
+    pub pill_bg_hex: String,
+    pub text_primary_hex: String,
+    pub text_secondary_hex: String,
+    pub contour_border_hex: String,
+    pub accent_mode: AccentMode,
+    pub custom_accent_hex: String,
+    pub calendar_accent: CalendarAccent,
+    pub backdrop_material: BackdropMaterial,
+    pub backdrop_tint: f32,
+    pub backdrop_fill_opacity: f32,
+    pub pill_opacity: f32,
+    pub tint_intensity: f32,
+    pub material_depth: bool,
+    pub drop_shadow: bool,
+    pub accent_bloom: f32,
+    pub text_scale: f32,
+    pub font_family: String,
+    pub clock_accent_glow: bool,
+
+    // Motion & Audio Visualizers
+    pub target_fps: u32,
+    pub animation_style: AnimationStyle,
+    pub animation_speed: f32,
+    pub progress_style: ProgressStyle,
+    pub spectrum_style: SpectrumStyle,
+    pub expanded_media_transitions: bool,
+    pub pill_cover_spin: bool,
+
+    // Active v1.0.0 Modules
+    pub media: bool,
+    pub media_auto_expand: bool,
+    pub media_expand_blocklist: Vec<String>,
+    pub volume: bool,
+    pub brightness: bool,
+    pub battery: bool,
+    pub progress: bool,
+    pub clipboard: bool,
+    pub notifications: bool,
+    pub notification_respect_dnd: bool,
+    pub caps_lock: bool,
+    pub timer: bool,
+    pub bluetooth_indicator: bool,
+    pub bluetooth_show_battery: bool,
+    pub do_not_disturb_indicator: bool,
+    pub privacy_dots: bool,
+    pub privacy_dots_mic: bool,
+    pub privacy_dots_cam: bool,
+    pub privacy_dots_pulse: bool,
+    pub mic_dot_hex: String,
+    pub cam_dot_hex: String,
+    pub hardware_monitor: bool,
+    pub show_seconds: bool,
+    pub clock_format: ClockFormat,
+    pub date_first: bool,
+    pub media_pill_clock: bool,
+
+    // Staged v1.1+ Modules (opt-in / upcoming releases)
+    pub weather: bool,
+    pub weather_city: String,
+    pub weather_fahrenheit: bool,
+    pub lyrics: bool,
+    pub karaoke_lyrics: bool,
+    pub quick_lookup: bool,
+    pub file_tray: bool,
+    pub game_overlay: bool,
+
+    // Behavior & Shortcuts
+    pub always_on_top: bool,
+    pub expand_on_hover: bool,
+    pub unhide_on_hover: bool,
+    pub auto_hide_fullscreen: bool,
+    pub auto_hide_idle_seconds: u32,
+    pub launch_at_startup: bool,
+    pub hide_show_hotkey_enabled: bool,
+    /// One of: "ctrl_alt", "ctrl_shift", "alt_shift", "win_alt", "ctrl_alt_shift"
+    pub hide_show_modifiers: String,
+    /// Single character A-Z or 0-9
+    pub hide_show_key: String,
+    pub language: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let base = &THEME_PALETTES[0];
+        Self {
+            enabled: true,
+
+            position: Position::TopCenter,
+            target_monitor: 0,
+            offset_x: 0,
+            offset_y: 0,
+            separate_expanded_offset_y: false,
+            offset_y_expanded: 10,
+            shape_style: ShapeStyle::Notch,
+            size_scale: 1.0,
+            auto_dpi_scale: true,
+            contour_border_mode: ContourBorderMode::Default,
+            border_merged_mode: false,
+
+            theme_preset: base.id.to_string(),
+            pill_bg_hex: base.bg_hex.to_string(),
+            text_primary_hex: base.fg_hex.to_string(),
+            text_secondary_hex: base.secondary_hex.to_string(),
+            contour_border_hex: base.border_hex.to_string(),
+            accent_mode: AccentMode::Auto,
+            custom_accent_hex: base.accent_hex.to_string(),
+            calendar_accent: CalendarAccent::Accent,
+            backdrop_material: BackdropMaterial::None,
+            backdrop_tint: 0.55,
+            backdrop_fill_opacity: 0.88,
+            pill_opacity: 0.96,
+            tint_intensity: 0.72,
+            material_depth: true,
+            drop_shadow: true,
+            accent_bloom: 1.0,
+            text_scale: 1.0,
+            font_family: "Segoe UI Variable Display".to_string(),
+            clock_accent_glow: true,
+
+            target_fps: 0,
+            animation_style: AnimationStyle::Default,
+            animation_speed: 1.0,
+            progress_style: ProgressStyle::Slim,
+            spectrum_style: SpectrumStyle::Bars,
+            expanded_media_transitions: true,
+            pill_cover_spin: true,
+
+            media: true,
+            media_auto_expand: false,
+            media_expand_blocklist: Vec::new(),
+            volume: true,
+            brightness: true,
+            battery: true,
+            progress: true,
+            clipboard: true,
+            notifications: true,
+            notification_respect_dnd: true,
+            caps_lock: true,
+            timer: true,
+            bluetooth_indicator: true,
+            bluetooth_show_battery: true,
+            do_not_disturb_indicator: true,
+            privacy_dots: true,
+            privacy_dots_mic: true,
+            privacy_dots_cam: true,
+            privacy_dots_pulse: true,
+            mic_dot_hex: "#FF9500".to_string(),
+            cam_dot_hex: "#22C55E".to_string(),
+            hardware_monitor: true,
+            show_seconds: false,
+            clock_format: ClockFormat::System,
+            date_first: false,
+            media_pill_clock: false,
+
+            weather: false,
+            weather_city: String::new(),
+            weather_fahrenheit: false,
+            lyrics: false,
+            karaoke_lyrics: false,
+            quick_lookup: false,
+            file_tray: false,
+            game_overlay: false,
+
+            always_on_top: true,
+            expand_on_hover: true,
+            unhide_on_hover: true,
+            auto_hide_fullscreen: true,
+            auto_hide_idle_seconds: 0,
+            launch_at_startup: true,
+            hide_show_hotkey_enabled: true,
+            hide_show_modifiers: "ctrl_alt".to_string(),
+            hide_show_key: "D".to_string(),
+            language: "auto".to_string(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn sanitized(mut self) -> Self {
+        self.size_scale = self.size_scale.clamp(0.65, 2.0);
+        self.offset_x = self.offset_x.clamp(-1200, 1200);
+        self.offset_y = self.offset_y.clamp(-400, 800);
+        self.offset_y_expanded = self.offset_y_expanded.clamp(-400, 800);
+        self.backdrop_tint = self.backdrop_tint.clamp(0.0, 1.0);
+        self.backdrop_fill_opacity = self.backdrop_fill_opacity.clamp(0.15, 1.0);
+        self.pill_opacity = self.pill_opacity.clamp(0.35, 1.0);
+        self.tint_intensity = self.tint_intensity.clamp(0.0, 1.0);
+        self.accent_bloom = self.accent_bloom.clamp(0.0, 2.0);
+        self.text_scale = self.text_scale.clamp(0.75, 1.5);
+        self.animation_speed = self.animation_speed.clamp(0.4, 2.5);
+        if self.target_fps > 240 {
+            self.target_fps = 240;
+        }
+        if self.position.is_bottom() && self.shape_style == ShapeStyle::Notch {
+            self.shape_style = ShapeStyle::Pill;
+        }
+        if self.hide_show_key.len() != 1 {
+            self.hide_show_key = "D".to_string();
+        } else {
+            self.hide_show_key = self.hide_show_key.to_uppercase();
+        }
+        self
+    }
+
+    pub fn apply_theme_preset(&mut self, id: &str) {
+        if let Some(p) = find_theme(id) {
+            self.theme_preset = p.id.to_string();
+            self.pill_bg_hex = p.bg_hex.to_string();
+            self.text_primary_hex = p.fg_hex.to_string();
+            self.text_secondary_hex = p.secondary_hex.to_string();
+            self.contour_border_hex = p.border_hex.to_string();
+            if self.accent_mode != AccentMode::Custom {
+                self.custom_accent_hex = p.accent_hex.to_string();
+            }
+        } else if id.eq_ignore_ascii_case("custom") {
+            self.theme_preset = "custom".to_string();
+        }
+    }
+
+    pub fn resolved_colors(&self) -> ResolvedThemeColors {
+        let preset = find_theme(&self.theme_preset);
+        let fallback_bg = RgbaColor::from_hex(
+            preset.map(|p| p.bg_hex).unwrap_or("#06080E"),
+            RgbaColor::new(0.024, 0.031, 0.055, 1.0),
+        );
+        let fallback_fg = RgbaColor::from_hex(
+            preset.map(|p| p.fg_hex).unwrap_or("#F1F5F9"),
+            RgbaColor::new(0.945, 0.961, 0.976, 1.0),
+        );
+        let fallback_sec = RgbaColor::from_hex(
+            preset.map(|p| p.secondary_hex).unwrap_or("#94A3B8"),
+            RgbaColor::new(0.580, 0.639, 0.722, 1.0),
+        );
+        let fallback_border = RgbaColor::from_hex(
+            preset.map(|p| p.border_hex).unwrap_or("#1B3B78"),
+            RgbaColor::new(0.106, 0.231, 0.471, 1.0),
+        );
+        let fallback_accent = RgbaColor::from_hex(
+            preset.map(|p| p.accent_hex).unwrap_or("#22D3EE"),
+            RgbaColor::new(0.133, 0.827, 0.933, 1.0),
+        );
+
+        ResolvedThemeColors {
+            bg: RgbaColor::from_hex(&self.pill_bg_hex, fallback_bg),
+            fg: RgbaColor::from_hex(&self.text_primary_hex, fallback_fg),
+            secondary: RgbaColor::from_hex(&self.text_secondary_hex, fallback_sec),
+            border: RgbaColor::from_hex(&self.contour_border_hex, fallback_border),
+            accent: RgbaColor::from_hex(&self.custom_accent_hex, fallback_accent),
+            mic_dot: RgbaColor::from_hex(&self.mic_dot_hex, RgbaColor::new(1.0, 0.584, 0.0, 1.0)),
+            cam_dot: RgbaColor::from_hex(&self.cam_dot_hex, RgbaColor::new(0.133, 0.773, 0.369, 1.0)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedThemeColors {
+    pub bg: RgbaColor,
+    pub fg: RgbaColor,
+    pub secondary: RgbaColor,
+    pub border: RgbaColor,
+    pub accent: RgbaColor,
+    pub mic_dot: RgbaColor,
+    pub cam_dot: RgbaColor,
+}
