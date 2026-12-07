@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
   <img src="assets/brand/lumora-banner.png" alt="Lumora Island" width="680" />
   <br />
   <h3>LUMORA ISLAND</h3>
@@ -8,7 +8,7 @@
   <p>
     <img src="https://img.shields.io/badge/STUDIO-CODE%20%26%20CHAOS-272321?style=flat-square&labelColor=862F29" alt="Studio" />
     <img src="https://img.shields.io/badge/PLATFORM-WINDOWS%2010%20%2F%2011-C84435?style=flat-square&labelColor=272321" alt="Platform" />
-    <img src="https://img.shields.io/badge/VERSION-v1.0.0-272321?style=flat-square&labelColor=C84435" alt="Version" />
+    <img src="https://img.shields.io/badge/VERSION-v2.0.0-272321?style=flat-square&labelColor=C84435" alt="Version" />
     <img src="https://img.shields.io/badge/PRICE-%240.00%20FREE%20FOREVER-F3E9D8?style=flat-square&labelColor=272321" alt="Price" />
   </p>
 </div>
@@ -17,11 +17,11 @@
 +-----------------------------------------------------------------------------+
 |  CODE & CHAOS // PRODUCT OVERVIEW                                           |
 +-----------------------------------------------------------------------------+
-|  PRODUCT       : Lumora Island (v1.0.0)                                     |
+|  PRODUCT       : Lumora Island (v2.0.0)                                     |
 |  TAGLINE       : Every edge. Alive in real time.                            |
 |  STUDIO        : CODE & CHAOS                                               |
 |  TARGET        : Windows 10 (1803+) & Windows 11 (x64)                      |
-|  DELIVERABLES  : LumoraIsland-Setup-1.0.0.exe / LumoraIsland-Portable-1.0.0.exe |
+|  DELIVERABLES  : LumoraIsland-Setup-2.0.0.exe / LumoraIsland-Portable-2.0.0.exe |
 +-----------------------------------------------------------------------------+
 ```
 
@@ -31,7 +31,7 @@
 
 | Specification | Detail |
 | :--- | :--- |
-| **Product** | Lumora Island (`v1.0.0`) |
+| **Product** | Lumora Island (`v2.0.0`) |
 | **Made By** | CODE & CHAOS |
 | **Target Platforms** | Windows 10 (1803+) & Windows 11 (`x64`) |
 | **User Cost** | `$0.00` Free Forever |
