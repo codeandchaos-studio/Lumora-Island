@@ -348,7 +348,7 @@ impl Default for Settings {
             disabled_modules: Vec::new(),
             drag_to_wake_shelf: true,
             privacy_shield: false,
-            auto_profile_games: true,
+            auto_profile_games: false,
             auto_profile_meetings: false,
             status_banner_enabled: false,
             status_banner_text: "On a Call".to_string(),

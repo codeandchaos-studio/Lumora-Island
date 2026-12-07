@@ -19,7 +19,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap,
-    ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1DCRenderTarget, ID2D1Factory, ID2D1LinearGradientBrush, ID2D1PathGeometry,
+    ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
@@ -472,9 +473,9 @@ impl IslandRenderer {
                     let spread = (i as f32) * 3.5;
                     let shadow_rect = D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
-                            left: content.left - spread * 0.5,
-                            top: content.top + (i as f32) * 1.8,
-                            right: content.right + spread * 0.5,
+                            left: content.left - spread * if is_notch { 0.35 } else { 0.5 },
+                            top: if is_notch { content.top - corner_r } else { content.top + (i as f32) * 1.8 },
+                            right: content.right + spread * if is_notch { 0.35 } else { 0.5 },
                             bottom: content.bottom + spread,
                         },
                         radiusX: corner_r + spread * 0.4,
@@ -498,6 +499,7 @@ impl IslandRenderer {
                 radiusY: corner_r,
             };
 
+            let mut notch_geo: Option<ID2D1PathGeometry> = None;
             if is_notch {
                 if let Ok(geo) = self.d2d_factory.CreatePathGeometry() {
                     if let Ok(sink) = geo.Open() {
@@ -544,9 +546,16 @@ impl IslandRenderer {
                             self.render_target.FillGeometry(&geo, &bg_br, None);
                         }
                         if settings.material_depth && settings.accent_bloom > 0.01 {
-                            self.paint_accent_wash(content, accent, 0.14 * settings.accent_bloom * opacity);
+                            if let Some(lg) = self.create_accent_wash_brush(
+                                content,
+                                accent,
+                                0.14 * settings.accent_bloom * opacity,
+                            ) {
+                                self.render_target.FillGeometry(&geo, &lg, None);
+                            }
                         }
                         self.paint_border_geo(&geo, settings, colors.border, accent, opacity);
+                        notch_geo = Some(geo);
                     }
                 } else if let Ok(bg_br) = self.brush(colors.bg, fill_alpha * opacity) {
                     self.render_target.FillRoundedRectangle(&pill_rr, &bg_br);
@@ -556,7 +565,13 @@ impl IslandRenderer {
                     self.render_target.FillRoundedRectangle(&pill_rr, &bg_br);
                 }
                 if settings.material_depth && settings.accent_bloom > 0.01 {
-                    self.paint_accent_wash(content, accent, 0.14 * settings.accent_bloom * opacity);
+                    if let Some(lg) = self.create_accent_wash_brush(
+                        content,
+                        accent,
+                        0.14 * settings.accent_bloom * opacity,
+                    ) {
+                        self.render_target.FillRoundedRectangle(&pill_rr, &lg);
+                    }
                 }
                 if settings.contour_border_mode != ContourBorderMode::Borderless {
                     let border_col = if settings.contour_border_mode == ContourBorderMode::Auto {
@@ -623,7 +638,16 @@ impl IslandRenderer {
             }
 
             self.render_target.PopAxisAlignedClip();
-            self.paint_edge_light(content, corner_r, accent, state, settings, opacity, time_sec);
+            self.paint_edge_light(
+                content,
+                corner_r,
+                notch_geo.as_ref(),
+                accent,
+                state,
+                settings,
+                opacity,
+                time_sec,
+            );
             let _ = self.render_target.EndDraw(None, None);
 
             // Present via UpdateLayeredWindow
@@ -653,7 +677,12 @@ impl IslandRenderer {
         }
     }
 
-    unsafe fn paint_accent_wash(&self, rect: D2D_RECT_F, accent: RgbaColor, strength: f32) {
+    unsafe fn create_accent_wash_brush(
+        &self,
+        rect: D2D_RECT_F,
+        accent: RgbaColor,
+        strength: f32,
+    ) -> Option<ID2D1LinearGradientBrush> {
         let stops = [
             D2D1_GRADIENT_STOP {
                 position: 0.0,
@@ -664,25 +693,27 @@ impl IslandRenderer {
                 color: d2d_color(accent, 0.0),
             },
         ];
-        if let Ok(coll) = self.render_target.CreateGradientStopCollection(
-            &stops,
-            windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
-            windows::Win32::Graphics::Direct2D::D2D1_EXTEND_MODE_CLAMP,
-        ) {
-            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: D2D_POINT_2F {
-                    x: (rect.left + rect.right) * 0.5,
-                    y: rect.top,
-                },
-                endPoint: D2D_POINT_2F {
-                    x: (rect.left + rect.right) * 0.5,
-                    y: rect.bottom,
-                },
-            };
-            if let Ok(lg) = self.render_target.CreateLinearGradientBrush(&props, None, &coll) {
-                self.render_target.FillRectangle(&rect, &lg);
-            }
-        }
+        let coll = self
+            .render_target
+            .CreateGradientStopCollection(
+                &stops,
+                windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+                windows::Win32::Graphics::Direct2D::D2D1_EXTEND_MODE_CLAMP,
+            )
+            .ok()?;
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F {
+                x: (rect.left + rect.right) * 0.5,
+                y: rect.top,
+            },
+            endPoint: D2D_POINT_2F {
+                x: (rect.left + rect.right) * 0.5,
+                y: rect.bottom,
+            },
+        };
+        self.render_target
+            .CreateLinearGradientBrush(&props, None, &coll)
+            .ok()
     }
 
     unsafe fn paint_border_geo(
@@ -711,6 +742,7 @@ impl IslandRenderer {
         &self,
         rect: D2D_RECT_F,
         corner_r: f32,
+        notch_geo: Option<&ID2D1PathGeometry>,
         accent: RgbaColor,
         state: &SharedState,
         settings: &Settings,
@@ -727,48 +759,53 @@ impl IslandRenderer {
                     0.32 + 0.45 * (0.5 + 0.5 * (time_sec as f32 * 2.1).sin())
                 };
                 if let Ok(br) = self.brush(accent, amp * opacity) {
-                    self.render_target.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: rect.left - 0.5,
-                                top: rect.top - 0.5,
-                                right: rect.right + 0.5,
-                                bottom: rect.bottom + 0.5,
+                    if let Some(geo) = notch_geo {
+                        self.render_target.DrawGeometry(geo, &br, 2.0, None);
+                    } else {
+                        self.render_target.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: rect.left + 0.25,
+                                    top: rect.top + 0.25,
+                                    right: rect.right - 0.25,
+                                    bottom: rect.bottom - 0.25,
+                                },
+                                radiusX: corner_r,
+                                radiusY: corner_r,
                             },
-                            radiusX: corner_r,
-                            radiusY: corner_r,
-                        },
-                        &br,
-                        2.0,
-                        None,
-                    );
+                            &br,
+                            1.8,
+                            None,
+                        );
+                    }
                 }
             }
             EdgeLightMode::Comet | EdgeLightMode::TwinComets => {
-                let span = (rect.right - rect.left - 42.0).max(20.0);
+                let pad = corner_r.max(14.0);
+                let span = (rect.right - rect.left - pad * 2.0 - 36.0).max(16.0);
                 let t = (time_sec as f32 * 0.45).fract();
-                let x0 = rect.left + 12.0 + t * span;
+                let x0 = rect.left + pad + t * span;
                 if let Ok(br) = self.brush(accent, 0.92 * opacity) {
                     self.render_target.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
                                 left: x0,
                                 top: rect.bottom - 2.5,
-                                right: (x0 + 36.0).min(rect.right - 8.0),
-                                bottom: rect.bottom + 0.5,
+                                right: (x0 + 36.0).min(rect.right - pad),
+                                bottom: rect.bottom - 0.5,
                             },
                             radiusX: 1.5,
                             radiusY: 1.5,
                         },
                         &br,
                     );
-                    if settings.edge_light_mode == EdgeLightMode::TwinComets {
-                        let x1 = rect.right - 12.0 - t * span;
+                    if settings.edge_light_mode == EdgeLightMode::TwinComets && notch_geo.is_none() {
+                        let x1 = rect.right - pad - t * span;
                         self.render_target.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: D2D_RECT_F {
-                                    left: (x1 - 36.0).max(rect.left + 8.0),
-                                    top: rect.top - 0.5,
+                                    left: (x1 - 36.0).max(rect.left + pad),
+                                    top: rect.top + 0.5,
                                     right: x1,
                                     bottom: rect.top + 2.5,
                                 },
@@ -2092,9 +2129,9 @@ impl IslandRenderer {
         opacity: f32,
     ) {
         let msg = if state.dnd.enabled {
-            "Focus Assist Active"
+            "Focus On"
         } else {
-            "Focus Assist Off"
+            "Focus Off"
         };
         self.draw_two_col(rect, "Do Not Disturb", msg, fg, fg, accent, settings, opacity);
     }
@@ -2149,12 +2186,13 @@ impl IslandRenderer {
                 },
                 &dot_br,
             );
+            let w = rect.right - rect.left;
             self.draw_text(
                 left,
                 D2D_RECT_F {
-                    left: rect.left + 28.0,
+                    left: rect.left + 26.0,
                     top: rect.top,
-                    right: rect.left + (rect.right - rect.left) * 0.5,
+                    right: rect.left + w * 0.54 - 4.0,
                     bottom: rect.bottom,
                 },
                 &l_fmt,
@@ -2163,9 +2201,9 @@ impl IslandRenderer {
             self.draw_text(
                 right,
                 D2D_RECT_F {
-                    left: rect.left + (rect.right - rect.left) * 0.45,
+                    left: rect.left + w * 0.54 + 4.0,
                     top: rect.top,
-                    right: rect.right - 16.0,
+                    right: rect.right - 14.0,
                     bottom: rect.bottom,
                 },
                 &r_fmt,

@@ -176,7 +176,14 @@ impl DwmBackdrop {
         if self.last_rect != (x, y, w, h, radius) {
             unsafe {
                 let top_lift = if is_notch { radius } else { 0 };
-                let rgn: HRGN = CreateRoundRectRgn(0, -top_lift, w + 1, h + 1, radius * 2, radius * 2);
+                let rgn: HRGN = CreateRoundRectRgn(
+                    1,
+                    if is_notch { -top_lift } else { 1 },
+                    w,
+                    h,
+                    radius * 2,
+                    radius * 2,
+                );
                 let _ = SetWindowRgn(self.hwnd, rgn, false);
                 let insert_after = if topmost { HWND_TOPMOST } else { island_hwnd };
                 let _ = SetWindowPos(

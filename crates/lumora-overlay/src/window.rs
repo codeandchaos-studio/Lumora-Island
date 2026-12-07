@@ -27,12 +27,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, HWND_NOTOPMOST, HWND_TOPMOST,
-    MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_DISPLAY_AFFINITY,
-    WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IDC_ARROW, IDC_HAND, LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
+    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    TranslateMessage, WINDOW_DISPLAY_AFFINITY, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_COMMAND,
+    WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+    WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
@@ -290,6 +291,14 @@ unsafe extern "system" fn overlay_wnd_proc(
             *HOVERED_BTN.lock().unwrap() = None;
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            let hover_btn = HOVERED_BTN.lock().unwrap().is_some();
+            if let Ok(hc) = LoadCursorW(None, if hover_btn { IDC_HAND } else { IDC_ARROW }) {
+                let _ = SetCursor(hc);
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as i32;
             let s = current_settings();
@@ -311,13 +320,19 @@ unsafe extern "system" fn overlay_wnd_proc(
                     handled = true;
                     match t.action {
                         HitAction::MediaTogglePlay => {
-                            GLOBAL_STATE.lock().unwrap().media_command_queue.push(MediaCommand::TogglePlayPause);
+                            let mut st = GLOBAL_STATE.lock().unwrap();
+                            st.media.last_playing_at = Some(Instant::now());
+                            st.media_command_queue.push(MediaCommand::TogglePlayPause);
                         }
                         HitAction::MediaNext => {
-                            GLOBAL_STATE.lock().unwrap().media_command_queue.push(MediaCommand::Next);
+                            let mut st = GLOBAL_STATE.lock().unwrap();
+                            st.media.last_playing_at = Some(Instant::now());
+                            st.media_command_queue.push(MediaCommand::Next);
                         }
                         HitAction::MediaPrev => {
-                            GLOBAL_STATE.lock().unwrap().media_command_queue.push(MediaCommand::Previous);
+                            let mut st = GLOBAL_STATE.lock().unwrap();
+                            st.media.last_playing_at = Some(Instant::now());
+                            st.media_command_queue.push(MediaCommand::Previous);
                         }
                         HitAction::MediaScrub => {
                             if let Some(rc) = cache.1 {
@@ -529,7 +544,7 @@ fn target_dimensions(kind: IslandKind, expanded: bool, settings: &Settings) -> (
         IslandKind::Volume | IslandKind::Brightness | IslandKind::Battery => (270.0, 38.0),
         IslandKind::Notification | IslandKind::Clipboard => (320.0, 42.0),
         IslandKind::Bluetooth => (295.0, 38.0),
-        IslandKind::CapsLock | IslandKind::DoNotDisturb => (205.0, 34.0),
+        IslandKind::CapsLock | IslandKind::DoNotDisturb => (268.0, 34.0),
         IslandKind::Timer => (240.0, 36.0),
     }
 }
@@ -560,6 +575,7 @@ pub fn run_overlay_blocking() {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(overlay_wnd_proc),
             hInstance: hinst,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: PCWSTR(class_wide.as_ptr()),
             ..Default::default()
         };
@@ -648,8 +664,8 @@ pub fn run_overlay_blocking() {
             }
 
             let fullscreen_active = monitor::is_fullscreen_active_on_monitor(hwnd, mon.hmonitor);
-            let fullscreen_hide = settings.auto_hide_fullscreen && fullscreen_active && !settings.auto_profile_games;
-            if settings.auto_profile_games && fullscreen_active {
+            let fullscreen_hide = settings.auto_hide_fullscreen && fullscreen_active;
+            if !fullscreen_hide && settings.auto_profile_games && fullscreen_active {
                 settings.shape_style = ShapeStyle::Line;
             }
             let hidden = !settings.enabled || USER_HIDDEN.load(Ordering::Relaxed) || fullscreen_hide;
@@ -698,6 +714,10 @@ pub fn run_overlay_blocking() {
             spring_w.target = tw;
             spring_h.target = th;
             spring_opacity.target = if hidden && !cursor_unhide { 0.0 } else { 1.0 };
+            if fullscreen_hide {
+                spring_opacity.value = 0.0;
+                spring_opacity.velocity = 0.0;
+            }
 
             let (stiffness, damping) = spring_params(settings.animation_style, settings.animation_speed);
             spring_w.step(dt, stiffness, damping);
@@ -779,7 +799,13 @@ pub fn run_overlay_blocking() {
                 );
             }
 
-            let corner_r = ((ph * 0.45).min(24.0) * scale).round() as i32;
+            let base_corner_r = match settings.shape_style {
+                ShapeStyle::Win11 => 14.0,
+                ShapeStyle::Line => (ph * 0.45).min(18.0),
+                ShapeStyle::Notch => (ph * 0.42).min(24.0),
+                ShapeStyle::Pill => (ph * 0.5).min(28.0),
+            };
+            let corner_r = (base_corner_r * scale).round() as i32;
             backdrop.sync(
                 hwnd,
                 settings.backdrop_material,

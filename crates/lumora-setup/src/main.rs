@@ -62,11 +62,11 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetSystemMetrics, GWLP_USERDATA, HTCAPTION, HTCLIENT, ICON_BIG, ICON_SMALL,
-    LR_DEFAULTCOLOR, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_DESTROY,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETICON, WM_TIMER, WNDCLASSEXW,
-    WS_EX_APPWINDOW, WS_POPUP,
+    IDC_ARROW, LoadCursorW, LR_DEFAULTCOLOR, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
+    RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER,
+    SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETICON, WM_TIMER,
+    WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP,
 };
 
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/brand/lumora-icon-128.png");
@@ -1302,6 +1302,7 @@ fn main() {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(setup_wnd_proc),
             hInstance: hinst,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()
         };

@@ -4,7 +4,9 @@ mod identity_ui;
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use lumora_core::{
     AVATARS, AccentMode, AnimationStyle, AvatarGroup, BackdropMaterial, ClockFormat,
@@ -59,12 +61,13 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetSystemMetrics, GWLP_USERDATA, HTCAPTION, HTCLIENT, ICON_BIG, ICON_SMALL,
-    LR_DEFAULTCOLOR, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_SHOW, SWP_NOACTIVATE, SendMessageW, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_CHAR, WM_DESTROY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_PAINT, WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP,
+    GetClientRect, GetMessageW, GetSystemMetrics, GWLP_USERDATA, HTCAPTION, HTCLIENT, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, IDC_HAND, LoadCursorW, LR_DEFAULTCOLOR, MSG, PostQuitMessage,
+    RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_SHOW, SWP_NOACTIVATE, SendMessageW,
+    SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_CHAR,
+    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_PAINT, WM_SETICON, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
+    WS_POPUP,
 };
 
 const ICON_PNG: &[u8] = include_bytes!("../../../../assets/brand/lumora-icon-128.png");
@@ -141,6 +144,7 @@ struct ControlState {
     update_status: String,
     pending_update: Option<updater::ReleaseUpdateInfo>,
     saved_counts: (usize, usize, usize),
+    last_data_mtime: Option<SystemTime>,
     hovered_idx: Option<usize>,
     dragging_slider: Option<(D2D_RECT_F, &'static str, f32, f32)>,
     hits: Vec<HitBox>,
@@ -1412,7 +1416,6 @@ fn apply_slider(st: &mut ControlState, key: &str, min: f32, max: f32, x_dip: f32
         "animation_speed" => st.settings.animation_speed = (val * 20.0).round() / 20.0,
         _ => {}
     }
-    let _ = storage::save_settings(&st.settings);
 }
 
 fn apply_action(
@@ -1439,12 +1442,22 @@ fn apply_action(
         }
         Action::ToggleNotchVisibility => ipc::signal_toggle_visibility(),
         Action::RestartOverlay => {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/IM", "lumora-overlay.exe", "/F"])
-                .output();
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            spawn_overlay_process();
-            st.overlay_online = ipc::is_overlay_running();
+            let arc = Arc::clone(st_arc);
+            let hwnd_raw = hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/IM", "lumora-overlay.exe", "/F"])
+                    .creation_flags(0x0800_0000)
+                    .output();
+                std::thread::sleep(std::time::Duration::from_millis(160));
+                spawn_overlay_process();
+                let online = ipc::is_overlay_running();
+                let mut g = arc.lock().unwrap();
+                g.overlay_online = online;
+                unsafe {
+                    let _ = InvalidateRect(HWND(hwnd_raw as *mut std::ffi::c_void), None, false);
+                }
+            });
         }
         Action::ResetDefaults => {
             st.settings = Settings::default();
@@ -1721,6 +1734,16 @@ unsafe extern "system" fn control_wnd_proc(
             }
             LRESULT(HTCLIENT as isize)
         }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let hover = ctx.state.try_lock().ok().and_then(|s| s.hovered_idx).is_some();
+                if let Ok(hc) = LoadCursorW(None, if hover { IDC_HAND } else { IDC_ARROW }) {
+                    let _ = SetCursor(hc);
+                    return LRESULT(1);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32 / ctx.ui.dpi_scale;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / ctx.ui.dpi_scale;
@@ -1791,6 +1814,8 @@ unsafe extern "system" fn control_wnd_proc(
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / ctx.ui.dpi_scale;
             let mut st = ctx.state.lock().unwrap();
             if st.dragging_slider.take().is_some() {
+                let _ = storage::save_settings(&st.settings);
+                st.last_data_mtime = std::fs::metadata(storage::data_path()).and_then(|m| m.modified()).ok();
                 let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
@@ -1818,11 +1843,21 @@ unsafe extern "system" fn control_wnd_proc(
         WM_TIMER => {
             let mut st = ctx.state.lock().unwrap();
             let online = ipc::is_overlay_running();
-            let d = storage::load_user_data();
-            let counts = (d.clipboard_items.len(), d.shelf_items.len(), d.notes.len());
-            if st.overlay_online != online || st.saved_counts != counts || !st.update_status.is_empty() {
-                st.overlay_online = online;
-                st.saved_counts = counts;
+            let cur_mtime = std::fs::metadata(storage::data_path())
+                .and_then(|m| m.modified())
+                .ok();
+            let mut changed = st.overlay_online != online;
+            st.overlay_online = online;
+            if cur_mtime != st.last_data_mtime {
+                st.last_data_mtime = cur_mtime;
+                let d = storage::load_user_data();
+                let counts = (d.clipboard_items.len(), d.shelf_items.len(), d.notes.len());
+                if st.saved_counts != counts {
+                    st.saved_counts = counts;
+                    changed = true;
+                }
+            }
+            if changed {
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -1860,6 +1895,7 @@ fn main() {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(control_wnd_proc),
             hInstance: hinst,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()
         };
@@ -1945,6 +1981,7 @@ fn main() {
                 user_data.shelf_items.len(),
                 user_data.notes.len(),
             ),
+            last_data_mtime: std::fs::metadata(storage::data_path()).and_then(|m| m.modified()).ok(),
             hovered_idx: None,
             dragging_slider: None,
             hits: Vec::new(),
@@ -1960,16 +1997,10 @@ fn main() {
         let _ = ShowWindow(hwnd, SW_SHOW);
 
         let mut msg = MSG::default();
-        loop {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_QUIT {
-                    CoUninitialize();
-                    return;
-                }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(12));
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
+        CoUninitialize();
     }
 }

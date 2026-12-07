@@ -44,6 +44,7 @@ pub struct MediaSnapshot {
     pub art_generation: u64,
     pub accent: Option<RgbaColor>,
     pub last_updated: Instant,
+    pub last_playing_at: Option<Instant>,
 }
 
 impl Default for MediaSnapshot {
@@ -62,6 +63,7 @@ impl Default for MediaSnapshot {
             art_generation: 0,
             accent: None,
             last_updated: Instant::now(),
+            last_playing_at: None,
         }
     }
 }
@@ -413,7 +415,14 @@ pub fn choose_active_kind(state: &SharedState, settings: &Settings, now: Instant
         return IslandKind::Timer;
     }
     if settings.media && state.media.active {
-        return IslandKind::Media;
+        if state.media.is_playing {
+            return IslandKind::Media;
+        }
+        if let Some(lp) = state.media.last_playing_at {
+            if now.saturating_duration_since(lp) <= Duration::from_secs(4) {
+                return IslandKind::Media;
+            }
+        }
     }
     IslandKind::Idle
 }

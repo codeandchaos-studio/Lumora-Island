@@ -168,6 +168,9 @@ fn media_loop() {
             st.media_sources = source_entries;
             st.media.active = !title.is_empty() || is_playing;
             st.media.is_playing = is_playing;
+            if is_playing {
+                st.media.last_playing_at = Some(Instant::now());
+            }
             st.media.title = title;
             st.media.artist = artist;
             st.media.album = album;
@@ -189,6 +192,7 @@ fn media_loop() {
             st.media_sources = source_entries;
             st.media.active = false;
             st.media.is_playing = false;
+            st.media.last_playing_at = None;
         }
 
         std::thread::sleep(Duration::from_millis(320));

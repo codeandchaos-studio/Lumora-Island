@@ -4,6 +4,9 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::{
+    QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, GWL_STYLE,
     IsIconic, IsWindowVisible, WS_VISIBLE,
@@ -121,7 +124,12 @@ pub fn is_fullscreen_active_on_monitor(overlay_hwnd: HWND, target_mon: HMONITOR)
         let class_name = String::from_utf16_lossy(&class_buf[..len]);
         if matches!(
             class_name.as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Windows.UI.Core.CoreWindow"
+                | "XamlExplorerHostIslandWindow"
         ) {
             return false;
         }
@@ -131,16 +139,25 @@ pub fn is_fullscreen_active_on_monitor(overlay_hwnd: HWND, target_mon: HMONITOR)
             return false;
         }
 
+        if let Ok(quns) = SHQueryUserNotificationState() {
+            if quns == QUNS_RUNNING_D3D_FULL_SCREEN || quns == QUNS_PRESENTATION_MODE || quns == QUNS_BUSY {
+                // Only count QUNS_BUSY if the foreground window also fills the monitor cleanly.
+                if quns != QUNS_BUSY {
+                    return true;
+                }
+            }
+        }
+
         let mut fg_rect = RECT::default();
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if GetWindowRect(fg, &mut fg_rect).is_ok() && GetMonitorInfoW(fg_mon, &mut mi).as_bool() {
-            return fg_rect.left <= mi.rcMonitor.left + 2
-                && fg_rect.top <= mi.rcMonitor.top + 2
-                && fg_rect.right >= mi.rcMonitor.right - 2
-                && fg_rect.bottom >= mi.rcMonitor.bottom - 2;
+            return fg_rect.left <= mi.rcMonitor.left + 6
+                && fg_rect.top <= mi.rcMonitor.top + 6
+                && fg_rect.right >= mi.rcMonitor.right - 6
+                && fg_rect.bottom >= mi.rcMonitor.bottom - 6;
         }
     }
     false
