@@ -20,6 +20,25 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+function Invoke-Checked {
+    param(
+        [Parameter(Mandatory = $true)][scriptblock]$Command,
+        [string]$FailureMessage = "Command failed."
+    )
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Command
+        $code = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $prevPref
+    }
+    if ($code -ne 0) {
+        throw $FailureMessage
+    }
+}
+
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $RepoRoot
 
@@ -74,13 +93,21 @@ try {
         Set-Content -Path $cargoTomlPath -Value $updatedToml -NoNewline -Encoding UTF8
 
         # Refresh Cargo.lock cleanly without downloading new crates
-        & cargo update --workspace --offline 2>$null
-        if ($LASTEXITCODE -ne 0) {
-            & cargo metadata --format-version 1 --offline > $null
-            if ($LASTEXITCODE -ne 0) {
-                & cargo metadata --format-version 1 > $null
-                if ($LASTEXITCODE -ne 0) { throw "Failed updating Cargo.lock for version $nextVersion." }
-            }
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & cargo update --workspace --offline *>$null
+        $cargoCode = $LASTEXITCODE
+        if ($cargoCode -ne 0) {
+            & cargo metadata --format-version 1 --offline *>$null
+            $cargoCode = $LASTEXITCODE
+        }
+        if ($cargoCode -ne 0) {
+            & cargo metadata --format-version 1 *>$null
+            $cargoCode = $LASTEXITCODE
+        }
+        $ErrorActionPreference = $prevPref
+        if ($cargoCode -ne 0) {
+            throw "Failed updating Cargo.lock for version $nextVersion."
         }
 
         # Sync MSIX manifest version
@@ -104,21 +131,15 @@ try {
         }
     }
 
-    & git add -A
+    Invoke-Checked { & git add -A } "git add failed."
     $pending = & git status --porcelain
     if (-not [string]::IsNullOrWhiteSpace(($pending -join "`n"))) {
-        & git commit -m "chore(release): $tagName"
-        if ($LASTEXITCODE -ne 0) { throw "git commit failed." }
+        Invoke-Checked { & git commit -m "chore(release): $tagName" } "git commit failed."
     }
 
-    & git tag -a $tagName -m "Lumora Island $tagName"
-    if ($LASTEXITCODE -ne 0) { throw "git tag failed." }
-
-    & git push origin main
-    if ($LASTEXITCODE -ne 0) { throw "git push origin main failed." }
-
-    & git push origin $tagName
-    if ($LASTEXITCODE -ne 0) { throw "git push origin $tagName failed." }
+    Invoke-Checked { & git tag -a $tagName -m "Lumora Island $tagName" } "git tag failed."
+    Invoke-Checked { & git push origin main } "git push origin main failed."
+    Invoke-Checked { & git push origin $tagName } "git push origin $tagName failed."
 
     Write-Host ""
     Write-Host "==> Released $tagName!"
