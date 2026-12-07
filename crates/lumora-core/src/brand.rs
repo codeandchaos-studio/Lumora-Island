@@ -12,11 +12,18 @@ pub const LICENSE_SUMMARY: &str = "Code & Chaos Source-Available View-Only Licen
 pub const APP_DATA_DIR_NAME: &str = "LumoraIsland";
 pub const INSTALL_DIR_NAME: &str = "Lumora Island";
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
+pub const DATA_FILE_NAME: &str = "lumora_data.json";
+pub const DATA_BACKUP_FILE_NAME: &str = "lumora_data.bak.json";
+pub const AVATARS_DIR_NAME: &str = "avatars";
+pub const SHELF_DIR_NAME: &str = "shelf";
 pub const PORTABLE_MARKER_NAME: &str = "lumora.portable";
+pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/codeandchaos-studio/Lumora-Island/releases/latest";
+pub const OFFICIAL_WEBSITE_URL: &str = "https://github.com/codeandchaos-studio/Lumora-Island";
 
 pub const OVERLAY_MUTEX_NAME: &str = "Local\\LumoraIslandOverlayMutex";
 pub const CONTROL_MUTEX_NAME: &str = "Local\\LumoraIslandControlMutex";
 pub const SETTINGS_EVENT_NAME: &str = "Local\\LumoraIslandSettingsChanged";
+pub const DATA_CHANGED_EVENT_NAME: &str = "Local\\LumoraIslandDataChanged";
 pub const CONTROL_WAKE_EVENT_NAME: &str = "Local\\LumoraIslandControlWake";
 pub const TOGGLE_VISIBILITY_EVENT_NAME: &str = "Local\\LumoraIslandToggleVisibility";
 

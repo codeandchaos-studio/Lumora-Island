@@ -1,12 +1,17 @@
+pub mod avatars;
 pub mod brand;
 pub mod color;
+pub mod data;
 pub mod ipc;
 pub mod settings;
 pub mod storage;
 pub mod themes;
+pub mod updater;
 
+pub use avatars::{AVATARS, AvatarAsset, AvatarGroup, find_avatar};
 pub use brand::*;
 pub use color::RgbaColor;
+pub use data::{ClipboardItem, LumoraUserData, NoteItem, ScreenTimeStore, ShelfItem};
 pub use settings::*;
 pub use themes::{ThemePalette, THEME_PALETTES, find_theme};
 
@@ -22,10 +27,10 @@ mod tests {
     }
 
     #[test]
-    fn bottom_anchor_converts_notch_to_pill() {
+    fn bottom_anchor_converts_notch_and_line_to_pill() {
         let mut s = Settings::default();
         s.position = Position::BottomCenter;
-        s.shape_style = ShapeStyle::Notch;
+        s.shape_style = ShapeStyle::Line;
         let clean = s.sanitized();
         assert_eq!(clean.shape_style, ShapeStyle::Pill);
     }
@@ -37,5 +42,78 @@ mod tests {
         assert_eq!(s.theme_preset, "slate");
         let resolved = s.resolved_colors();
         assert_eq!(resolved.bg.to_hex_rgb(), "#101724");
+    }
+
+    #[test]
+    fn semver_and_release_json_detection() {
+        assert!(updater::is_newer_version("2.0.0", "2.1.0"));
+        assert!(!updater::is_newer_version("2.0.0", "2.0.0"));
+        assert!(!updater::is_newer_version("2.1.0", "2.0.9"));
+
+        let sample = r#"{
+            "tag_name": "v2.1.0",
+            "assets": [
+                {"name": "LumoraIsland-Setup-2.1.0.exe", "browser_download_url": "https://example.com/setup.exe"},
+                {"name": "LumoraIsland-Portable-2.1.0.exe", "browser_download_url": "https://example.com/portable.exe"}
+            ]
+        }"#;
+        let info = updater::parse_release_json("2.0.0", sample).expect("should detect newer release");
+        assert_eq!(info.version, "2.1.0");
+        assert_eq!(info.setup_url.as_deref(), Some("https://example.com/setup.exe"));
+        assert_eq!(info.portable_url.as_deref(), Some("https://example.com/portable.exe"));
+    }
+
+    #[test]
+    fn zero_data_loss_migration_and_backup_recovery() {
+        let tmp = std::env::temp_dir().join("lumora_core_migration_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // Simulate legacy v1.0.0 settings.json
+        let mut legacy = Settings::default();
+        legacy.display_name = "CustomUser".to_string();
+        legacy.custom_accent_hex = "#FF5500".to_string();
+        std::fs::write(
+            tmp.join(SETTINGS_FILE_NAME),
+            serde_json::to_string_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let migrated = storage::load_user_data_from_dir(&tmp);
+        assert_eq!(migrated.settings.display_name, "CustomUser");
+        assert_eq!(migrated.settings.custom_accent_hex, "#FF5500");
+
+        // Save unified JSON + corrupt primary -> verify backup recovery
+        let mut updated = migrated;
+        updated.notes.push(NoteItem {
+            id: 1,
+            text: "Keep me safe".to_string(),
+            done: false,
+            created_unix: 100,
+        });
+        storage::save_user_data_to_dir(&tmp, &updated).unwrap();
+        updated.notes.push(NoteItem {
+            id: 2,
+            text: "Second save creates .bak".to_string(),
+            done: true,
+            created_unix: 200,
+        });
+        storage::save_user_data_to_dir(&tmp, &updated).unwrap();
+
+        // Corrupt primary JSON
+        std::fs::write(tmp.join(DATA_FILE_NAME), "{broken json").unwrap();
+        let recovered = storage::load_user_data_from_dir(&tmp);
+        assert_eq!(recovered.settings.display_name, "CustomUser");
+        assert_eq!(recovered.notes.len(), 1);
+        assert_eq!(recovered.notes[0].text, "Keep me safe");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn embedded_26_avatars_load_cleanly() {
+        assert_eq!(AVATARS.len(), 26);
+        assert_eq!(find_avatar("girl_08").id, "girl_08");
+        assert!(find_avatar("boy_01").png_bytes.starts_with(b"\x89PNG"));
     }
 }

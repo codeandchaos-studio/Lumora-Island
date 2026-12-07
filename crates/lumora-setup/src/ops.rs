@@ -224,11 +224,11 @@ pub fn perform_install<F: FnMut(f32, &str, &str)>(
     fs::create_dir_all(&install_dir)
         .map_err(|e| format!("Failed creating install directory: {e}"))?;
 
-    on_progress(0.32, "Deploying Notch Engine", "Installing hardware-accelerated Direct2D overlay...");
+    on_progress(0.28, "Deploying Notch", "Installing Lumora Notch executable...");
     let overlay_dst = install_dir.join("lumora-overlay.exe");
     write_payload_or_adjacent(EMBEDDED_OVERLAY, "lumora-overlay.exe", &overlay_dst)?;
 
-    on_progress(0.56, "Deploying Control Center", "Installing desktop settings and theme studio...");
+    on_progress(0.52, "Deploying Control Center", "Installing Control Center executable...");
     let control_dst = install_dir.join("lumora-control.exe");
     write_payload_or_adjacent(EMBEDDED_CONTROL, "lumora-control.exe", &control_dst)?;
 
@@ -237,7 +237,10 @@ pub fn perform_install<F: FnMut(f32, &str, &str)>(
         let _ = fs::write(&ico_dst, ico_bytes);
     }
 
-    on_progress(0.74, "Configuring Uninstaller", "Installing custom-branded Lumora Uninstaller...");
+    on_progress(0.68, "Syncing User Data", "Initializing lumora_data.json without overwriting saved settings...");
+    let _ = storage::ensure_user_data_initialized();
+
+    on_progress(0.76, "Configuring Uninstaller", "Installing Lumora Uninstaller...");
     let uninst_dst = install_dir.join("LumoraUninstall.exe");
     if let Ok(self_exe) = std::env::current_exe() {
         fs::copy(&self_exe, &uninst_dst)
@@ -339,22 +342,39 @@ pub fn perform_uninstall<F: FnMut(f32, &str, &str)>(
     Ok(())
 }
 
+fn retry_fs_op<F: FnMut() -> std::io::Result<()>>(mut f: F, label: &str) -> Result<(), String> {
+    let mut last_err = None;
+    for _ in 0..8 {
+        match f() {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(160));
+            }
+        }
+    }
+    Err(format!(
+        "{label}: {}",
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
 fn write_payload_or_adjacent(
     embedded: Option<&'static [u8]>,
     filename: &str,
     dst: &Path,
 ) -> Result<(), String> {
     if let Some(bytes) = embedded {
-        return fs::write(dst, bytes)
-            .map_err(|e| format!("Failed writing {}: {e}", dst.display()));
+        return retry_fs_op(|| fs::write(dst, bytes), &format!("Failed writing {}", dst.display()));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let adj = dir.join(filename);
             if adj.exists() {
-                fs::copy(&adj, dst)
-                    .map_err(|e| format!("Failed copying {}: {e}", adj.display()))?;
-                return Ok(());
+                return retry_fs_op(
+                    || fs::copy(&adj, dst).map(|_| ()),
+                    &format!("Failed copying {}", adj.display()),
+                );
             }
         }
     }
@@ -369,7 +389,7 @@ fn stop_running_processes() {
             .args(["/IM", proc_name, "/F"])
             .output();
     }
-    std::thread::sleep(std::time::Duration::from_millis(260));
+    std::thread::sleep(std::time::Duration::from_millis(380));
 }
 
 fn to_wide(s: &str) -> Vec<u16> {

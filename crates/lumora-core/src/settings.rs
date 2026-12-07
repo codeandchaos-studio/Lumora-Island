@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::color::RgbaColor;
@@ -26,6 +28,17 @@ pub enum ShapeStyle {
     Notch,
     Pill,
     Win11,
+    Line,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EdgeLightMode {
+    Off,
+    Comet,
+    TwinComets,
+    Breathe,
+    AudioPulse,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +211,32 @@ pub struct Settings {
     /// Single character A-Z or 0-9
     pub hide_show_key: String,
     pub language: String,
+
+    // Companion Identity & v2.0 Capabilities
+    pub display_name: String,
+    pub avatar_id: String,
+    pub avatar_ring_hex: String,
+    pub edge_light_mode: EdgeLightMode,
+    pub module_order: Vec<String>,
+    pub disabled_modules: Vec<String>,
+    pub drag_to_wake_shelf: bool,
+    pub privacy_shield: bool,
+    pub auto_profile_games: bool,
+    pub auto_profile_meetings: bool,
+    pub status_banner_enabled: bool,
+    pub status_banner_text: String,
+    pub command_bar_hotkey_enabled: bool,
+    pub command_bar_modifiers: String,
+    pub command_bar_key: String,
+    pub screen_time_enabled: bool,
+    pub notes_enabled: bool,
+    pub lumora_drop_enabled: bool,
+    pub lumora_drop_pin: bool,
+    pub auto_check_updates: bool,
+    pub skipped_update_version: String,
+
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -278,8 +317,8 @@ impl Default for Settings {
             weather_fahrenheit: false,
             lyrics: false,
             karaoke_lyrics: false,
-            quick_lookup: false,
-            file_tray: false,
+            quick_lookup: true,
+            file_tray: true,
             game_overlay: false,
 
             always_on_top: true,
@@ -292,6 +331,37 @@ impl Default for Settings {
             hide_show_modifiers: "ctrl_alt".to_string(),
             hide_show_key: "D".to_string(),
             language: "auto".to_string(),
+
+            display_name: "Lumora".to_string(),
+            avatar_id: "boy_01".to_string(),
+            avatar_ring_hex: "#22D3EE".to_string(),
+            edge_light_mode: EdgeLightMode::Off,
+            module_order: vec![
+                "overview".to_string(),
+                "shelf".to_string(),
+                "clipboard".to_string(),
+                "drop".to_string(),
+                "focus".to_string(),
+                "system".to_string(),
+                "weather".to_string(),
+            ],
+            disabled_modules: Vec::new(),
+            drag_to_wake_shelf: true,
+            privacy_shield: false,
+            auto_profile_games: true,
+            auto_profile_meetings: false,
+            status_banner_enabled: false,
+            status_banner_text: "On a Call".to_string(),
+            command_bar_hotkey_enabled: true,
+            command_bar_modifiers: "ctrl_alt".to_string(),
+            command_bar_key: "SPACE".to_string(),
+            screen_time_enabled: true,
+            notes_enabled: true,
+            lumora_drop_enabled: true,
+            lumora_drop_pin: true,
+            auto_check_updates: true,
+            skipped_update_version: String::new(),
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -312,8 +382,23 @@ impl Settings {
         if self.target_fps > 240 {
             self.target_fps = 240;
         }
-        if self.position.is_bottom() && self.shape_style == ShapeStyle::Notch {
+        if self.position.is_bottom() && matches!(self.shape_style, ShapeStyle::Notch | ShapeStyle::Line) {
             self.shape_style = ShapeStyle::Pill;
+        }
+        let default_mods = [
+            "overview", "shelf", "clipboard", "drop", "focus", "system", "weather",
+        ];
+        if self.module_order.is_empty() {
+            self.module_order = default_mods.iter().map(|s| s.to_string()).collect();
+        } else {
+            for m in &default_mods {
+                if !self.module_order.iter().any(|x| x == m) {
+                    self.module_order.push((*m).to_string());
+                }
+            }
+        }
+        if self.display_name.trim().is_empty() {
+            self.display_name = "Lumora".to_string();
         }
         if self.hide_show_key.len() != 1 {
             self.hide_show_key = "D".to_string();

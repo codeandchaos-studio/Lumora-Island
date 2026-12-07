@@ -1,12 +1,14 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{FILETIME, HGLOBAL};
+use lumora_core::{ClipboardItem, storage};
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HGLOBAL};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW,
 };
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -17,16 +19,52 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::SystemInformation::{
     GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
-use windows::Win32::System::Threading::GetSystemTimes;
+use windows::Win32::System::Threading::{
+    GetSystemTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME, SHQueryUserNotificationState,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use crate::state::GLOBAL_STATE;
+use crate::state::{GLOBAL_STATE, SPARKLINE_SAMPLES};
 use crate::watchers::should_stop;
 
 pub fn spawn() {
     std::thread::spawn(system_poll_loop);
+}
+
+fn is_clipboard_excluded() -> bool {
+    unsafe {
+        let can_hist_w: Vec<u16> = OsStr::new("CanIncludeInClipboardHistory")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let excl_w: Vec<u16> = OsStr::new("ExcludeClipboardContentFromMonitorProcessing")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let fmt_excl = RegisterClipboardFormatW(PCWSTR(excl_w.as_ptr()));
+        if fmt_excl != 0 && IsClipboardFormatAvailable(fmt_excl).is_ok() {
+            return true;
+        }
+        let fmt_hist = RegisterClipboardFormatW(PCWSTR(can_hist_w.as_ptr()));
+        if fmt_hist != 0 && IsClipboardFormatAvailable(fmt_hist).is_ok() {
+            if let Ok(h) = GetClipboardData(fmt_hist) {
+                let hmem = HGLOBAL(h.0);
+                let ptr = GlobalLock(hmem);
+                if !ptr.is_null() {
+                    let allow = *(ptr as *const u32);
+                    let _ = GlobalUnlock(hmem);
+                    if allow == 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 pub fn on_clipboard_changed() {
@@ -34,18 +72,23 @@ pub fn on_clipboard_changed() {
         if OpenClipboard(None).is_err() {
             return;
         }
+        if is_clipboard_excluded() {
+            let _ = CloseClipboard();
+            return;
+        }
+
         let mut kind = String::new();
         let mut preview = String::new();
+        let mut full_text = String::new();
 
         if IsClipboardFormatAvailable(13).is_ok() {
-            // CF_UNICODETEXT
             if let Ok(h) = GetClipboardData(13) {
                 let hmem = HGLOBAL(h.0);
                 let ptr = GlobalLock(hmem);
                 if !ptr.is_null() {
                     let wide_ptr = ptr as *const u16;
                     let mut len = 0usize;
-                    while len < 160 && *wide_ptr.add(len) != 0 {
+                    while len < 4000 && *wide_ptr.add(len) != 0 {
                         len += 1;
                     }
                     let slice = std::slice::from_raw_parts(wide_ptr, len);
@@ -56,6 +99,7 @@ pub fn on_clipboard_changed() {
                     } else {
                         "Text".to_string()
                     };
+                    full_text = clean.clone();
                     preview = clean.chars().take(42).collect();
                     let _ = GlobalUnlock(hmem);
                 }
@@ -63,19 +107,96 @@ pub fn on_clipboard_changed() {
         } else if IsClipboardFormatAvailable(2).is_ok() {
             kind = "Image".to_string();
             preview = "Bitmap copied".to_string();
+            full_text = "Screenshot / Bitmap copied".to_string();
         } else if IsClipboardFormatAvailable(15).is_ok() {
             kind = "Files".to_string();
             preview = "Files copied".to_string();
+            full_text = "Files copied from Explorer".to_string();
         }
 
         let _ = CloseClipboard();
 
-        if !kind.is_empty() {
+        if !kind.is_empty() && !full_text.is_empty() {
+            let now_unix = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let mut data = storage::load_user_data();
+            let dup = data
+                .clipboard_items
+                .first()
+                .map(|c| c.text == full_text)
+                .unwrap_or(false);
+            if !dup {
+                let next_id = now_unix * 1000 + (data.clipboard_items.len() as u64 % 999);
+                data.clipboard_items.insert(
+                    0,
+                    ClipboardItem {
+                        id: next_id,
+                        text: full_text,
+                        kind: kind.clone(),
+                        pinned: false,
+                        timestamp_unix: now_unix,
+                    },
+                );
+                // Keep pinned items first
+                data.clipboard_items.sort_by_key(|c| !c.pinned);
+                let _ = storage::save_user_data(&data);
+            }
+
             let mut st = GLOBAL_STATE.lock().unwrap();
             st.clipboard.kind_label = kind;
             st.clipboard.preview = preview;
             st.clipboard.until = Some(Instant::now() + Duration::from_millis(2400));
         }
+    }
+}
+
+fn foreground_app_label() -> Option<String> {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return None;
+        };
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            proc_h,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(proc_h);
+        if !ok || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe = full.rsplit('\\').next().unwrap_or(&full);
+        let exe_lower = exe.to_ascii_lowercase();
+        let friendly = match exe_lower.as_str() {
+            "code.exe" => "VS Code",
+            "chrome.exe" => "Chrome",
+            "msedge.exe" => "Edge",
+            "firefox.exe" => "Firefox",
+            "explorer.exe" => "Explorer",
+            "windowsterminal.exe" | "wt.exe" => "Terminal",
+            "spotify.exe" => "Spotify",
+            "discord.exe" => "Discord",
+            "slack.exe" => "Slack",
+            "ms-teams.exe" | "teams.exe" => "Teams",
+            "zoom.exe" => "Zoom",
+            other => other.trim_end_matches(".exe"),
+        };
+        Some(friendly.to_string())
     }
 }
 
@@ -87,8 +208,13 @@ fn system_poll_loop() {
     let mut prev_kern = 0u64;
     let mut prev_user = 0u64;
     let mut prev_net: Option<(u64, u64, Instant)> = None;
+    let mut last_screen_flush = Instant::now();
+    let mut pending_app_secs: std::collections::BTreeMap<String, u64> =
+        std::collections::BTreeMap::new();
+    let mut tick_count: u64 = 0;
 
     while !should_stop() {
+        tick_count += 1;
         // 1. Battery
         unsafe {
             let mut sps = SYSTEM_POWER_STATUS::default();
@@ -213,6 +339,42 @@ fn system_poll_loop() {
             st.hardware.ram_total_gb = ram_total_gb;
             st.hardware.net_down_kbps = down_kbps;
             st.hardware.net_up_kbps = up_kbps;
+            if st.hardware.cpu_history.len() >= SPARKLINE_SAMPLES {
+                st.hardware.cpu_history.remove(0);
+            }
+            st.hardware.cpu_history.push(cpu_pct);
+            if st.hardware.ram_history.len() >= SPARKLINE_SAMPLES {
+                st.hardware.ram_history.remove(0);
+            }
+            st.hardware.ram_history.push(ram_pct);
+        }
+
+        // 5. Screen time accumulator (roughly 1s ticks every 2nd loop = 1.4s -> flush every 20s)
+        if tick_count % 2 == 0 {
+            if let Some(app_name) = foreground_app_label() {
+                *pending_app_secs.entry(app_name).or_insert(0) += 1;
+            }
+            if last_screen_flush.elapsed() >= Duration::from_secs(20) && !pending_app_secs.is_empty() {
+                last_screen_flush = Instant::now();
+                let today_key = unsafe {
+                    let st_tm = windows::Win32::System::SystemInformation::GetLocalTime();
+                    format!("{:04}-{:02}-{:02}", st_tm.wYear, st_tm.wMonth, st_tm.wDay)
+                };
+                let mut data = storage::load_user_data();
+                if data.settings.screen_time_enabled {
+                    if data.screen_time.date_key != today_key {
+                        data.screen_time.date_key = today_key;
+                        data.screen_time.today_seconds.clear();
+                    }
+                    for (app, secs) in std::mem::take(&mut pending_app_secs) {
+                        *data.screen_time.today_seconds.entry(app.clone()).or_insert(0) += secs;
+                        *data.screen_time.total_seconds.entry(app).or_insert(0) += secs;
+                    }
+                    let _ = storage::save_user_data(&data);
+                } else {
+                    pending_app_secs.clear();
+                }
+            }
         }
 
         std::thread::sleep(Duration::from_millis(700));

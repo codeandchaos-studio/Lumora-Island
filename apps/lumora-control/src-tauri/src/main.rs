@@ -1,14 +1,16 @@
 #![windows_subsystem = "windows"]
 
+mod identity_ui;
+
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::{Arc, Mutex};
 
 use lumora_core::{
-    AccentMode, AnimationStyle, BackdropMaterial, ClockFormat, ContourBorderMode, LICENSE_SUMMARY,
-    PRODUCT_TAGLINE, PRODUCT_VERSION, Position, ProgressStyle, RgbaColor, STUDIO_NAME,
-    STUDIO_TAGLINE, STUDIO_TEAM_SUMMARY, Settings, ShapeStyle, SpectrumStyle, THEME_PALETTES, ipc,
-    storage,
+    AVATARS, AccentMode, AnimationStyle, AvatarGroup, BackdropMaterial, ClockFormat,
+    ContourBorderMode, EdgeLightMode, OFFICIAL_WEBSITE_URL, PRODUCT_TAGLINE, PRODUCT_VERSION,
+    Position, ProgressStyle, RgbaColor, STUDIO_NAME, STUDIO_TAGLINE, Settings, ShapeStyle,
+    SpectrumStyle, THEME_PALETTES, ipc, storage, updater,
 };
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{Interface, PCWSTR};
@@ -54,14 +56,15 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetSystemMetrics, GWLP_USERDATA, HTCAPTION, HTCLIENT, ICON_BIG, ICON_SMALL,
     LR_DEFAULTCOLOR, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW,
     SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_SHOW, SWP_NOACTIVATE, SendMessageW, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_DESTROY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETICON, WM_TIMER,
-    WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_CHAR, WM_DESTROY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_PAINT, WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP,
 };
 
 const ICON_PNG: &[u8] = include_bytes!("../../../../assets/brand/lumora-icon-128.png");
@@ -74,11 +77,12 @@ const SIDE_W: f32 = 232.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Overview = 0,
-    Geometry = 1,
-    Themes = 2,
-    Motion = 3,
-    Modules = 4,
-    About = 5,
+    Identity = 1,
+    Geometry = 2,
+    Themes = 3,
+    Motion = 4,
+    Modules = 5,
+    About = 6,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,6 +100,7 @@ enum Action {
     SetBorderMode(ContourBorderMode),
     SetAccentMode(AccentMode),
     SetBackdrop(BackdropMaterial),
+    SetEdgeLight(EdgeLightMode),
     SetAnimStyle(AnimationStyle),
     SetFps(u32),
     SetProgressStyle(ProgressStyle),
@@ -103,6 +108,19 @@ enum Action {
     SetClockFormat(ClockFormat),
     SetHotkeyMod(&'static str),
     SelectTheme(usize),
+    SelectAvatar(usize),
+    SelectCustomAvatar,
+    UploadCustomAvatar,
+    SetAvatarFilter(u8),
+    SetRingColor(&'static str),
+    FocusNameInput,
+    MoveModule(usize, i32),
+    ToggleModuleEnabled(usize),
+    ClearSavedItems,
+    CheckForUpdates,
+    InstallFoundUpdate,
+    OpenDataFolder,
+    OpenWebsite,
     Slider(&'static str, f32, f32),
 }
 
@@ -118,7 +136,11 @@ struct ControlState {
     settings: Settings,
     overlay_online: bool,
     portable: bool,
-    settings_path: String,
+    avatar_filter: u8,
+    editing_name: bool,
+    update_status: String,
+    pending_update: Option<updater::ReleaseUpdateInfo>,
+    saved_counts: (usize, usize, usize),
     hovered_idx: Option<usize>,
     dragging_slider: Option<(D2D_RECT_F, &'static str, f32, f32)>,
     hits: Vec<HitBox>,
@@ -136,6 +158,8 @@ struct ControlUi {
     _round_stroke: Option<ID2D1StrokeStyle>,
     icon_bmp: Option<ID2D1Bitmap>,
     banner_bmp: Option<ID2D1Bitmap>,
+    avatar_bmps: Vec<(String, ID2D1Bitmap)>,
+    custom_avatar_bmp: Option<ID2D1Bitmap>,
     dpi_scale: f32,
 }
 
@@ -241,6 +265,14 @@ impl ControlUi {
             let mem_dc = CreateCompatibleDC(HDC::default());
             let icon_bmp = decode_png(&rt, ICON_PNG);
             let banner_bmp = decode_png(&rt, BANNER_PNG);
+            let mut avatar_bmps = Vec::with_capacity(AVATARS.len());
+            for av in AVATARS {
+                if let Some(bmp) = decode_png(&rt, av.png_bytes) {
+                    avatar_bmps.push((av.id.to_string(), bmp));
+                }
+            }
+            let custom_avatar_bmp = storage::load_custom_avatar_png()
+                .and_then(|bytes| decode_png(&rt, &bytes));
 
             Ok(Self {
                 d2d,
@@ -254,6 +286,8 @@ impl ControlUi {
                 _round_stroke: round_stroke,
                 icon_bmp,
                 banner_bmp,
+                avatar_bmps,
+                custom_avatar_bmp,
                 dpi_scale,
             })
         }
@@ -607,15 +641,18 @@ impl ControlUi {
         }
 
         let colors = settings.resolved_colors();
-        let pw = 248.0;
-        let ph = 38.0;
+        let is_line = settings.shape_style == ShapeStyle::Line && !settings.position.is_bottom();
+        let pw = if is_line { 180.0 } else { 248.0 };
+        let ph = if is_line { 10.0 } else { 38.0 };
         let px = x + (w - pw) * 0.5;
-        let is_notch = settings.shape_style == ShapeStyle::Notch && !settings.position.is_bottom();
+        let is_notch = matches!(settings.shape_style, ShapeStyle::Notch | ShapeStyle::Line)
+            && !settings.position.is_bottom();
         let py = if is_notch { y + 2.0 } else { y + 14.0 };
         let radius = match settings.shape_style {
             ShapeStyle::Notch => 16.0,
             ShapeStyle::Pill => 19.0,
             ShapeStyle::Win11 => 11.0,
+            ShapeStyle::Line => 5.0,
         };
         let p_rc = D2D_RECT_F { left: px, top: py, right: px + pw, bottom: py + ph };
         let alpha = if settings.enabled { settings.pill_opacity } else { 0.35 };
@@ -648,39 +685,50 @@ impl ControlUi {
                 );
             }
         }
-        if let Ok(dot) = self.rt.CreateSolidColorBrush(&rgba_to_d2d(colors.accent, alpha), None) {
-            self.rt.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: px + 14.0, top: py + 15.0, right: px + 22.0, bottom: py + 23.0 },
-                    radiusX: 2.0,
-                    radiusY: 2.0,
-                },
-                &dot,
+        if !is_line {
+            let av_bmp = if settings.avatar_id.eq_ignore_ascii_case("custom") {
+                self.custom_avatar_bmp.as_ref().or_else(|| self.avatar_bmps.first().map(|(_, b)| b))
+            } else {
+                self.avatar_bmps
+                    .iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case(&settings.avatar_id))
+                    .map(|(_, b)| b)
+                    .or_else(|| self.avatar_bmps.first().map(|(_, b)| b))
+            };
+            if let Some(bmp) = av_bmp {
+                self.rt.DrawBitmap(
+                    bmp,
+                    Some(&D2D_RECT_F { left: px + 10.0, top: py + 7.0, right: px + 34.0, bottom: py + 31.0 }),
+                    alpha,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+            self.draw_text(
+                "Bahnschrift",
+                &settings.display_name,
+                D2D_RECT_F { left: px + 40.0, top: py, right: px + 145.0, bottom: py + ph },
+                12.0,
+                2,
+                0,
+                rgba_to_d2d(colors.fg, alpha),
+            );
+            self.draw_text(
+                "Segoe UI Variable Text",
+                "09:41 AM",
+                D2D_RECT_F { left: px + 140.0, top: py, right: px + pw - 14.0, bottom: py + ph },
+                11.5,
+                1,
+                2,
+                rgba_to_d2d(colors.secondary, alpha),
             );
         }
-        self.draw_text(
-            "Bahnschrift",
-            "LUMORA",
-            D2D_RECT_F { left: px + 28.0, top: py, right: px + 140.0, bottom: py + ph },
-            12.0,
-            2,
-            0,
-            rgba_to_d2d(colors.fg, alpha),
-        );
-        self.draw_text(
-            "Segoe UI Variable Text",
-            "09:41 AM",
-            D2D_RECT_F { left: px + 130.0, top: py, right: px + pw - 14.0, bottom: py + ph },
-            11.5,
-            1,
-            2,
-            rgba_to_d2d(colors.secondary, alpha),
-        );
 
         let shape_name = match settings.shape_style {
             ShapeStyle::Notch => "NOTCH",
             ShapeStyle::Pill => "PILL",
             ShapeStyle::Win11 => "WIN11",
+            ShapeStyle::Line => "SLIM LINE",
         };
         let cap = format!("Live Silhouette Preview  |  {}  |  {}", shape_name, settings.theme_preset);
         self.draw_text(
@@ -747,10 +795,11 @@ impl ControlUi {
 
             let tabs = [
                 (NavTab::Overview, "Overview"),
+                (NavTab::Identity, "Identity & Avatar"),
                 (NavTab::Geometry, "Position & Shape"),
                 (NavTab::Themes, "Themes & Material"),
                 (NavTab::Motion, "Motion & Audio"),
-                (NavTab::Modules, "Modules & Hotkeys"),
+                (NavTab::Modules, "Modules & Rules"),
                 (NavTab::About, "About"),
             ];
             for (idx, (t, lbl)) in tabs.iter().enumerate() {
@@ -829,10 +878,11 @@ impl ControlUi {
             // Topbar
             let (page_title, page_desc) = match st.tab {
                 NavTab::Overview => ("LUMORA ISLAND", PRODUCT_TAGLINE),
+                NavTab::Identity => ("Identity & Avatar", "Display name, companion faces, custom portrait, and halo ring"),
                 NavTab::Geometry => ("Position & Shape", "Screen anchor, target monitor, offsets, and silhouette"),
-                NavTab::Themes => ("Themes & Material", "Lumora curated palettes, opacity, bloom, and backdrop"),
+                NavTab::Themes => ("Themes & Material", "Lumora palettes, edge lighting, opacity, bloom, and backdrop"),
                 NavTab::Motion => ("Motion & Audio", "Spring physics, refresh pacing, and spectrum visualizers"),
-                NavTab::Modules => ("Modules & Hotkeys", "System monitors, privacy dots, and global hotkeys"),
+                NavTab::Modules => ("Modules & Rules", "Module order, automation rules, hotkeys, and saved data"),
                 NavTab::About => ("About Lumora Island", PRODUCT_TAGLINE),
             };
             self.draw_text("Bahnschrift", page_title, D2D_RECT_F { left: SIDE_W + 28.0, top: 16.0, right: WIN_W - 230.0, bottom: 42.0 }, 20.0, 2, 0, c(0xF1F5F9, 1.0));
@@ -893,6 +943,120 @@ impl ControlUi {
                     self.draw_btn(d_btn, "Reset Factory Defaults", false, h2);
                     y += 212.0;
                 }
+                NavTab::Identity => {
+                    self.draw_preview_stage(cx, y, cw, s);
+                    y += 140.0;
+
+                    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 178.0 };
+                    self.draw_card(c1, "Display Name & Confidence Ring");
+
+                    // Display Name box (click to type)
+                    self.draw_text("Segoe UI Variable Text", "Display Name", D2D_RECT_F { left: cx + 18.0, top: y + 40.0, right: cx + 220.0, bottom: y + 58.0 }, 12.0, 1, 0, c(0xF1F5F9, 1.0));
+                    let name_rc = D2D_RECT_F { left: cx + 18.0, top: y + 62.0, right: cx + cw - 208.0, bottom: y + 96.0 };
+                    st.hits.push(HitBox { rect: name_rc, action: Action::FocusNameInput });
+                    if let (Ok(bg), Ok(bd)) = (
+                        self.rt.CreateSolidColorBrush(&c(0x070B13, 1.0), None),
+                        self.rt.CreateSolidColorBrush(&c(if st.editing_name { 0x22D3EE } else { 0x334155 }, 0.9), None),
+                    ) {
+                        let rr = D2D1_ROUNDED_RECT { rect: name_rc, radiusX: 8.0, radiusY: 8.0 };
+                        self.rt.FillRoundedRectangle(&rr, &bg);
+                        self.rt.DrawRoundedRectangle(&rr, &bd, if st.editing_name { 1.5 } else { 1.0 }, None);
+                    }
+                    let name_disp = if st.editing_name {
+                        format!("{}|", s.display_name)
+                    } else {
+                        s.display_name.clone()
+                    };
+                    self.draw_text("Segoe UI Variable Text", &name_disp, D2D_RECT_F { left: name_rc.left + 12.0, right: name_rc.right - 12.0, ..name_rc }, 13.0, 1, 0, c(0xF1F5F9, 1.0));
+
+                    // Upload Custom Portrait button
+                    let up_rc = D2D_RECT_F { left: cx + cw - 196.0, top: y + 62.0, right: cx + cw - 18.0, bottom: y + 96.0 };
+                    let h_up = st.hovered_idx == Some(st.hits.len());
+                    st.hits.push(HitBox { rect: up_rc, action: Action::UploadCustomAvatar });
+                    self.draw_btn(up_rc, "Upload Custom Photo", true, h_up);
+
+                    self.draw_chip_group(&mut st.hits, cx + 18.0, y + 108.0, cw - 36.0, "Confidence Halo Ring", &[
+                        ("Cyan", s.avatar_ring_hex == "#22D3EE", Action::SetRingColor("#22D3EE")),
+                        ("Cobalt", s.avatar_ring_hex == "#1D63FF", Action::SetRingColor("#1D63FF")),
+                        ("Emerald", s.avatar_ring_hex == "#22C55E", Action::SetRingColor("#22C55E")),
+                        ("Amber", s.avatar_ring_hex == "#F59E0B", Action::SetRingColor("#F59E0B")),
+                        ("Ringless", s.avatar_ring_hex == "transparent", Action::SetRingColor("transparent")),
+                    ]);
+                    y += 192.0;
+
+                    let filtered_indices: Vec<usize> = AVATARS
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, a)| match st.avatar_filter {
+                            1 => a.group == AvatarGroup::Boy,
+                            2 => a.group == AvatarGroup::Girl,
+                            _ => true,
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    let extra_custom = if self.custom_avatar_bmp.is_some() && st.avatar_filter == 0 { 1 } else { 0 };
+                    let total_cards = filtered_indices.len() + extra_custom;
+                    let cols = 6usize;
+                    let rows = (total_cards + cols - 1) / cols;
+                    let c2_h = 110.0 + (rows as f32) * 88.0;
+                    let c2 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + c2_h };
+                    self.draw_card(c2, "Companion Faces");
+
+                    self.draw_chip_group(&mut st.hits, cx + 18.0, y + 40.0, 340.0, "Filter", &[
+                        ("All (26)", st.avatar_filter == 0, Action::SetAvatarFilter(0)),
+                        ("Boys (16)", st.avatar_filter == 1, Action::SetAvatarFilter(1)),
+                        ("Girls (10)", st.avatar_filter == 2, Action::SetAvatarFilter(2)),
+                    ]);
+
+                    let card_gap = 10.0;
+                    let card_w = (cw - 36.0 - card_gap * (cols as f32 - 1.0)) / cols as f32;
+                    let grid_y0 = y + 106.0;
+
+                    if extra_custom == 1 {
+                        let rc = D2D_RECT_F { left: cx + 18.0, top: grid_y0, right: cx + 18.0 + card_w, bottom: grid_y0 + 80.0 };
+                        let active = s.avatar_id.eq_ignore_ascii_case("custom");
+                        st.hits.push(HitBox { rect: rc, action: Action::SelectCustomAvatar });
+                        if let (Ok(bg), Ok(bd)) = (
+                            self.rt.CreateSolidColorBrush(&c(if active { 0x1D63FF } else { 0x070B13 }, if active { 0.24 } else { 1.0 }), None),
+                            self.rt.CreateSolidColorBrush(&c(if active { 0x22D3EE } else { 0x334155 }, 0.8), None),
+                        ) {
+                            let rr = D2D1_ROUNDED_RECT { rect: rc, radiusX: 10.0, radiusY: 10.0 };
+                            self.rt.FillRoundedRectangle(&rr, &bg);
+                            self.rt.DrawRoundedRectangle(&rr, &bd, if active { 1.5 } else { 1.0 }, None);
+                        }
+                        if let Some(ref bmp) = self.custom_avatar_bmp {
+                            let ax = rc.left + (card_w - 42.0) * 0.5;
+                            self.rt.DrawBitmap(bmp, Some(&D2D_RECT_F { left: ax, top: rc.top + 8.0, right: ax + 42.0, bottom: rc.top + 50.0 }), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                        }
+                        self.draw_text("Segoe UI Variable Text", "Custom", D2D_RECT_F { left: rc.left + 4.0, top: rc.top + 54.0, right: rc.right - 4.0, bottom: rc.bottom - 4.0 }, 10.5, 1, 1, c(0xF1F5F9, 1.0));
+                    }
+
+                    for (pos, &av_idx) in filtered_indices.iter().enumerate() {
+                        let slot = pos + extra_custom;
+                        let r_i = slot / cols;
+                        let c_i = slot % cols;
+                        let ax0 = cx + 18.0 + (c_i as f32) * (card_w + card_gap);
+                        let ay0 = grid_y0 + (r_i as f32) * 88.0;
+                        let rc = D2D_RECT_F { left: ax0, top: ay0, right: ax0 + card_w, bottom: ay0 + 80.0 };
+                        let av = &AVATARS[av_idx];
+                        let active = s.avatar_id.eq_ignore_ascii_case(av.id);
+                        st.hits.push(HitBox { rect: rc, action: Action::SelectAvatar(av_idx) });
+                        if let (Ok(bg), Ok(bd)) = (
+                            self.rt.CreateSolidColorBrush(&c(if active { 0x1D63FF } else { 0x070B13 }, if active { 0.24 } else { 1.0 }), None),
+                            self.rt.CreateSolidColorBrush(&c(if active { 0x22D3EE } else { 0x334155 }, 0.8), None),
+                        ) {
+                            let rr = D2D1_ROUNDED_RECT { rect: rc, radiusX: 10.0, radiusY: 10.0 };
+                            self.rt.FillRoundedRectangle(&rr, &bg);
+                            self.rt.DrawRoundedRectangle(&rr, &bd, if active { 1.5 } else { 1.0 }, None);
+                        }
+                        if let Some((_, bmp)) = self.avatar_bmps.get(av_idx) {
+                            let bx = rc.left + (card_w - 42.0) * 0.5;
+                            self.rt.DrawBitmap(bmp, Some(&D2D_RECT_F { left: bx, top: rc.top + 8.0, right: bx + 42.0, bottom: rc.top + 50.0 }), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                        }
+                        self.draw_text("Segoe UI Variable Text", av.label, D2D_RECT_F { left: rc.left + 4.0, top: rc.top + 54.0, right: rc.right - 4.0, bottom: rc.bottom - 4.0 }, 10.0, 1, 1, c(0xCBD5E1, 1.0));
+                    }
+                    y += c2_h + 16.0;
+                }
                 NavTab::Geometry => {
                     self.draw_preview_stage(cx, y, cw, s);
                     y += 140.0;
@@ -903,6 +1067,7 @@ impl ControlUi {
                         ("Top-Edge Notch", s.shape_style == ShapeStyle::Notch, Action::SetShape(ShapeStyle::Notch)),
                         ("Floating Pill", s.shape_style == ShapeStyle::Pill, Action::SetShape(ShapeStyle::Pill)),
                         ("Windows 11 Card", s.shape_style == ShapeStyle::Win11, Action::SetShape(ShapeStyle::Win11)),
+                        ("Ultra-Slim Line", s.shape_style == ShapeStyle::Line, Action::SetShape(ShapeStyle::Line)),
                     ]);
                     self.draw_chip_group(&mut st.hits, cx + 18.0, y + 112.0, cw - 36.0, "Top Anchor", &[
                         ("Top Left", s.position == Position::TopLeft, Action::SetPosition(Position::TopLeft)),
@@ -978,8 +1143,8 @@ impl ControlUi {
                     }
                     y += 224.0;
 
-                    let mc = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 340.0 };
-                    self.draw_card(mc, "Material Depth, Backdrop & Opacity");
+                    let mc = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 412.0 };
+                    self.draw_card(mc, "Material Depth, Edge Lighting & Opacity");
                     self.draw_chip_group(&mut st.hits, cx + 18.0, y + 44.0, cw - 36.0, "Accent Source", &[
                         ("Auto (Media + Theme)", s.accent_mode == AccentMode::Auto, Action::SetAccentMode(AccentMode::Auto)),
                         ("Cobalt System", s.accent_mode == AccentMode::System, Action::SetAccentMode(AccentMode::System)),
@@ -990,10 +1155,17 @@ impl ControlUi {
                         ("DWM Blur", s.backdrop_material == BackdropMaterial::Blur, Action::SetBackdrop(BackdropMaterial::Blur)),
                         ("DWM Acrylic", s.backdrop_material == BackdropMaterial::Acrylic, Action::SetBackdrop(BackdropMaterial::Acrylic)),
                     ]);
-                    self.draw_slider(&mut st.hits, cx + 18.0, y + 174.0, cw - 36.0, "Pill Opacity", &format!("{:.0}%", s.pill_opacity * 100.0), s.pill_opacity, 0.4, 1.0, "pill_opacity");
-                    self.draw_slider(&mut st.hits, cx + 18.0, y + 224.0, cw - 36.0, "Accent Bloom", &format!("{:.1}x", s.accent_bloom), s.accent_bloom, 0.0, 2.0, "accent_bloom");
-                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 278.0, cw - 36.0, "Drop Shadow", "Soft layered elevation shadow below the notch", s.drop_shadow, "drop_shadow");
-                    y += 356.0;
+                    self.draw_chip_group(&mut st.hits, cx + 18.0, y + 172.0, cw - 36.0, "Edge Lighting", &[
+                        ("Off", s.edge_light_mode == EdgeLightMode::Off, Action::SetEdgeLight(EdgeLightMode::Off)),
+                        ("Comet", s.edge_light_mode == EdgeLightMode::Comet, Action::SetEdgeLight(EdgeLightMode::Comet)),
+                        ("Twin Comets", s.edge_light_mode == EdgeLightMode::TwinComets, Action::SetEdgeLight(EdgeLightMode::TwinComets)),
+                        ("Breathe", s.edge_light_mode == EdgeLightMode::Breathe, Action::SetEdgeLight(EdgeLightMode::Breathe)),
+                        ("Audio Pulse", s.edge_light_mode == EdgeLightMode::AudioPulse, Action::SetEdgeLight(EdgeLightMode::AudioPulse)),
+                    ]);
+                    self.draw_slider(&mut st.hits, cx + 18.0, y + 238.0, cw - 36.0, "Pill Opacity", &format!("{:.0}%", s.pill_opacity * 100.0), s.pill_opacity, 0.4, 1.0, "pill_opacity");
+                    self.draw_slider(&mut st.hits, cx + 18.0, y + 288.0, cw - 36.0, "Accent Bloom", &format!("{:.1}x", s.accent_bloom), s.accent_bloom, 0.0, 2.0, "accent_bloom");
+                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 344.0, cw - 36.0, "Drop Shadow", "Soft layered elevation shadow below the notch", s.drop_shadow, "drop_shadow");
+                    y += 428.0;
                 }
                 NavTab::Motion => {
                     let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 240.0 };
@@ -1031,8 +1203,8 @@ impl ControlUi {
                     y += 246.0;
                 }
                 NavTab::Modules => {
-                    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 540.0 };
-                    self.draw_card(c1, "Active Windows Modules");
+                    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 716.0 };
+                    self.draw_card(c1, "Active Windows Modules & Automation");
                     let mods: &[(&str, &str, bool, &'static str)] = &[
                         ("Media Player & Source Dock", "SMTC controls, artwork, and session switching", s.media, "media"),
                         ("Auto-Expand New Media", "Expand briefly when playback begins", s.media_auto_expand, "media_auto_expand"),
@@ -1041,18 +1213,55 @@ impl ControlUi {
                         ("Bluetooth Connection HUD", "Show paired device connection changes", s.bluetooth_indicator, "bluetooth_indicator"),
                         ("Windows Notifications", "Mirror incoming Windows toast alerts", s.notifications, "notifications"),
                         ("Respect Do Not Disturb", "Suppress notification banners during Focus Assist", s.notification_respect_dnd, "notification_respect_dnd"),
-                        ("Clipboard Preview", "Show brief preview when text or links are copied", s.clipboard, "clipboard"),
-                        ("Caps Lock & Num Lock", "Instant indicator badge when lock keys toggle", s.caps_lock, "caps_lock"),
-                        ("Hardware Telemetry Tab", "Live CPU, RAM, and Network throughput bars", s.hardware_monitor, "hardware_monitor"),
+                        ("Clipboard Vault", "Record and search copied text, links, and images", s.clipboard, "clipboard"),
+                        ("Drag-to-Top Auto-Wake", "Open File Shelf when dragging a file to the top edge", s.drag_to_wake_shelf, "drag_to_wake_shelf"),
+                        ("Screen-Share Privacy Shield", "Exclude private popups during screen capture", s.privacy_shield, "privacy_shield"),
+                        ("Auto-Slim in Games", "Switch to thin Line shape during fullscreen games", s.auto_profile_games, "auto_profile_games"),
+                        ("Lumora Drop Wi-Fi PIN", "Require a 4-digit PIN for phone transfers", s.lumora_drop_pin, "lumora_drop_pin"),
+                        ("Hardware Telemetry & Screen Time", "Track CPU, RAM, Network, and app time", s.hardware_monitor, "hardware_monitor"),
                         ("Mic & Camera Privacy Dots", "Indicate active microphone and webcam access", s.privacy_dots, "privacy_dots"),
+                        ("Check for Updates Automatically", "Notify in-app when a new release is published", s.auto_check_updates, "auto_check_updates"),
                     ];
                     for (i, (t, h, v, k)) in mods.iter().enumerate() {
                         self.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0 + (i as f32) * 44.0, cw - 36.0, t, h, *v, k);
                     }
-                    y += 556.0;
+                    y += 732.0;
 
-                    let c2 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 320.0 };
-                    self.draw_card(c2, "Interaction, Clock & Shortcuts");
+                    let mod_count = s.module_order.len();
+                    let order_h = 58.0 + (mod_count as f32) * 38.0;
+                    let c_ord = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + order_h };
+                    self.draw_card(c_ord, "Expanded Notch Tab Order");
+                    for (i, mod_id) in s.module_order.iter().enumerate() {
+                        let ry = y + 44.0 + (i as f32) * 38.0;
+                        let lbl = match mod_id.as_str() {
+                            "overview" => "Overview",
+                            "shelf" => "File Shelf",
+                            "clipboard" => "Clipboard",
+                            "drop" => "Lumora Drop",
+                            "focus" => "Focus & Notes",
+                            "system" => "System & Screen Time",
+                            "weather" => "Weather & Units",
+                            _ => mod_id.as_str(),
+                        };
+                        let enabled = !s.disabled_modules.iter().any(|d| d == mod_id);
+                        self.draw_text("Segoe UI Variable Text", &format!("{}. {}", i + 1, lbl), D2D_RECT_F { left: cx + 22.0, top: ry, right: cx + cw - 230.0, bottom: ry + 30.0 }, 12.5, 1, 0, c(0xF1F5F9, 1.0));
+                        let up_rc = D2D_RECT_F { left: cx + cw - 210.0, top: ry + 2.0, right: cx + cw - 154.0, bottom: ry + 28.0 };
+                        let dn_rc = D2D_RECT_F { left: cx + cw - 148.0, top: ry + 2.0, right: cx + cw - 86.0, bottom: ry + 28.0 };
+                        let tg_rc = D2D_RECT_F { left: cx + cw - 80.0, top: ry + 2.0, right: cx + cw - 18.0, bottom: ry + 28.0 };
+                        let h_up = st.hovered_idx == Some(st.hits.len());
+                        st.hits.push(HitBox { rect: up_rc, action: Action::MoveModule(i, -1) });
+                        self.draw_btn(up_rc, "Up", false, h_up);
+                        let h_dn = st.hovered_idx == Some(st.hits.len());
+                        st.hits.push(HitBox { rect: dn_rc, action: Action::MoveModule(i, 1) });
+                        self.draw_btn(dn_rc, "Down", false, h_dn);
+                        let h_tg = st.hovered_idx == Some(st.hits.len());
+                        st.hits.push(HitBox { rect: tg_rc, action: Action::ToggleModuleEnabled(i) });
+                        self.draw_btn(tg_rc, if enabled { "ON" } else { "OFF" }, enabled, h_tg);
+                    }
+                    y += order_h + 16.0;
+
+                    let c2 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 390.0 };
+                    self.draw_card(c2, "Interaction, Clock, Shortcuts & Saved Data");
                     self.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Always on Top", "Keep Lumora Island above normal desktop windows", s.always_on_top, "always_on_top");
                     self.draw_toggle(&mut st.hits, cx + 18.0, y + 86.0, cw - 36.0, "Expand on Hover", "Reveal dashboard or media controls on pointer hover", s.expand_on_hover, "expand_on_hover");
                     self.draw_toggle(&mut st.hits, cx + 18.0, y + 132.0, cw - 36.0, "Show Seconds on Clock", "Display seconds on the idle pill clock", s.show_seconds, "show_seconds");
@@ -1067,10 +1276,16 @@ impl ControlUi {
                         ("Alt + Shift", s.hide_show_modifiers == "alt_shift", Action::SetHotkeyMod("alt_shift")),
                         ("Win + Alt", s.hide_show_modifiers == "win_alt", Action::SetHotkeyMod("win_alt")),
                     ]);
-                    y += 336.0;
+                    let (clip_n, shelf_n, note_n) = st.saved_counts;
+                    self.draw_text("Segoe UI Variable Text", &format!("Saved Data: {} clipboard items, {} parked files, {} notes", clip_n, shelf_n, note_n), D2D_RECT_F { left: cx + 18.0, top: y + 324.0, right: cx + cw - 150.0, bottom: y + 358.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+                    let clr_rc = D2D_RECT_F { left: cx + cw - 140.0, top: y + 324.0, right: cx + cw - 18.0, bottom: y + 358.0 };
+                    let h_clr = st.hovered_idx == Some(st.hits.len());
+                    st.hits.push(HitBox { rect: clr_rc, action: Action::ClearSavedItems });
+                    self.draw_btn(clr_rc, "Clear Items", false, h_clr);
+                    y += 406.0;
                 }
                 NavTab::About => {
-                    let hero = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 236.0 };
+                    let hero = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 244.0 };
                     self.draw_card(hero, "");
                     if let Some(ref banner) = self.banner_bmp {
                         let bw = 340.0;
@@ -1085,26 +1300,41 @@ impl ControlUi {
                         );
                     }
                     self.draw_text("Bahnschrift", &format!("LUMORA ISLAND  v{}", PRODUCT_VERSION), D2D_RECT_F { left: cx, top: y + 156.0, right: cx + cw, bottom: y + 180.0 }, 16.0, 2, 1, c(0xF1F5F9, 1.0));
-                    self.draw_text("Segoe UI Variable Text", PRODUCT_TAGLINE, D2D_RECT_F { left: cx, top: y + 180.0, right: cx + cw, bottom: y + 202.0 }, 12.5, 2, 1, c(0x22D3EE, 0.96));
-                    self.draw_text("Segoe UI Variable Text", &format!("Built by {} ({})", STUDIO_NAME, STUDIO_TAGLINE), D2D_RECT_F { left: cx, top: y + 203.0, right: cx + cw, bottom: y + 224.0 }, 11.5, 0, 1, c(0x94A3B8, 1.0));
-                    y += 252.0;
+                    self.draw_text("Segoe UI Variable Text", PRODUCT_TAGLINE, D2D_RECT_F { left: cx, top: y + 182.0, right: cx + cw, bottom: y + 204.0 }, 12.5, 2, 1, c(0x22D3EE, 0.96));
+                    self.draw_text("Segoe UI Variable Text", &format!("{} ({})", STUDIO_NAME, STUDIO_TAGLINE), D2D_RECT_F { left: cx, top: y + 206.0, right: cx + cw, bottom: y + 228.0 }, 11.5, 0, 1, c(0x94A3B8, 1.0));
+                    y += 260.0;
 
-                    let info = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 252.0 };
-                    self.draw_card(info, "Studio & Architecture");
-                    let rows = [
-                        ("Tagline", PRODUCT_TAGLINE),
-                        ("Engineering Collective", STUDIO_TEAM_SUMMARY),
-                        ("Distribution Model", "$0.00 Free Forever, Zero Subscriptions, Zero Ads"),
-                        ("Privacy & Telemetry", "Local-First Execution, Zero Telemetry, Zero Account Gates"),
-                        ("Settings File", st.settings_path.as_str()),
-                        ("License", LICENSE_SUMMARY),
-                    ];
-                    for (i, (k, v)) in rows.iter().enumerate() {
-                        let ry = y + 46.0 + (i as f32) * 32.0;
-                        self.draw_text("Segoe UI Variable Text", k, D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + 210.0, bottom: ry + 24.0 }, 12.0, 1, 0, c(0xF1F5F9, 1.0));
-                        self.draw_text("Segoe UI Variable Text", v, D2D_RECT_F { left: cx + 215.0, top: ry, right: cx + cw - 18.0, bottom: ry + 24.0 }, 11.5, 0, 2, c(0x94A3B8, 1.0));
+                    let act_card = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 162.0 };
+                    self.draw_card(act_card, "Updates & Data");
+
+                    let upd_btn = D2D_RECT_F { left: cx + 18.0, top: y + 48.0, right: cx + 220.0, bottom: y + 84.0 };
+                    let h_u = st.hovered_idx == Some(st.hits.len());
+                    if st.pending_update.is_some() {
+                        st.hits.push(HitBox { rect: upd_btn, action: Action::InstallFoundUpdate });
+                        self.draw_btn(upd_btn, "Download Now", true, h_u);
+                    } else {
+                        st.hits.push(HitBox { rect: upd_btn, action: Action::CheckForUpdates });
+                        self.draw_btn(upd_btn, "Check for Updates", true, h_u);
                     }
-                    y += 268.0;
+
+                    let dir_btn = D2D_RECT_F { left: cx + 232.0, top: y + 48.0, right: cx + 412.0, bottom: y + 84.0 };
+                    let h_d = st.hovered_idx == Some(st.hits.len());
+                    st.hits.push(HitBox { rect: dir_btn, action: Action::OpenDataFolder });
+                    self.draw_btn(dir_btn, "Open Data Folder", false, h_d);
+
+                    let web_btn = D2D_RECT_F { left: cx + 424.0, top: y + 48.0, right: cx + 604.0, bottom: y + 84.0 };
+                    let h_w = st.hovered_idx == Some(st.hits.len());
+                    st.hits.push(HitBox { rect: web_btn, action: Action::OpenWebsite });
+                    self.draw_btn(web_btn, "Official Website", false, h_w);
+
+                    let upd_msg = if st.update_status.is_empty() {
+                        format!("Installed version v{}", PRODUCT_VERSION)
+                    } else {
+                        st.update_status.clone()
+                    };
+                    self.draw_text("Segoe UI Variable Text", &upd_msg, D2D_RECT_F { left: cx + 18.0, top: y + 98.0, right: cx + cw - 18.0, bottom: y + 124.0 }, 12.5, 1, 0, c(0x7DD3FC, 1.0));
+                    self.draw_text("Segoe UI Variable Text", "Copyright 2026 CODE & CHAOS. All rights reserved.", D2D_RECT_F { left: cx + 18.0, top: y + 128.0, right: cx + cw - 18.0, bottom: y + 148.0 }, 11.0, 0, 0, c(0x64748B, 1.0));
+                    y += 178.0;
                 }
             }
 
@@ -1185,7 +1415,15 @@ fn apply_slider(st: &mut ControlState, key: &str, min: f32, max: f32, x_dip: f32
     let _ = storage::save_settings(&st.settings);
 }
 
-fn apply_action(hwnd: HWND, st: &mut ControlState, act: Action, x_dip: f32, rect: D2D_RECT_F) {
+fn apply_action(
+    hwnd: HWND,
+    st_arc: &Arc<Mutex<ControlState>>,
+    ui: &mut ControlUi,
+    st: &mut ControlState,
+    act: Action,
+    x_dip: f32,
+    rect: D2D_RECT_F,
+) {
     let mut save = false;
     match act {
         Action::Minimize => unsafe {
@@ -1197,6 +1435,7 @@ fn apply_action(hwnd: HWND, st: &mut ControlState, act: Action, x_dip: f32, rect
         Action::SelectTab(t) => {
             st.tab = t;
             st.scroll_y = 0.0;
+            st.editing_name = false;
         }
         Action::ToggleNotchVisibility => ipc::signal_toggle_visibility(),
         Action::RestartOverlay => {
@@ -1232,11 +1471,19 @@ fn apply_action(hwnd: HWND, st: &mut ControlState, act: Action, x_dip: f32, rect
                 "notification_respect_dnd" => st.settings.notification_respect_dnd = !st.settings.notification_respect_dnd,
                 "clipboard" => st.settings.clipboard = !st.settings.clipboard,
                 "caps_lock" => st.settings.caps_lock = !st.settings.caps_lock,
-                "hardware_monitor" => st.settings.hardware_monitor = !st.settings.hardware_monitor,
+                "hardware_monitor" => {
+                    st.settings.hardware_monitor = !st.settings.hardware_monitor;
+                    st.settings.screen_time_enabled = st.settings.hardware_monitor;
+                }
                 "privacy_dots" => st.settings.privacy_dots = !st.settings.privacy_dots,
                 "always_on_top" => st.settings.always_on_top = !st.settings.always_on_top,
                 "expand_on_hover" => st.settings.expand_on_hover = !st.settings.expand_on_hover,
                 "show_seconds" => st.settings.show_seconds = !st.settings.show_seconds,
+                "drag_to_wake_shelf" => st.settings.drag_to_wake_shelf = !st.settings.drag_to_wake_shelf,
+                "privacy_shield" => st.settings.privacy_shield = !st.settings.privacy_shield,
+                "auto_profile_games" => st.settings.auto_profile_games = !st.settings.auto_profile_games,
+                "lumora_drop_pin" => st.settings.lumora_drop_pin = !st.settings.lumora_drop_pin,
+                "auto_check_updates" => st.settings.auto_check_updates = !st.settings.auto_check_updates,
                 _ => {}
             }
             save = true;
@@ -1263,6 +1510,10 @@ fn apply_action(hwnd: HWND, st: &mut ControlState, act: Action, x_dip: f32, rect
         }
         Action::SetBackdrop(v) => {
             st.settings.backdrop_material = v;
+            save = true;
+        }
+        Action::SetEdgeLight(v) => {
+            st.settings.edge_light_mode = v;
             save = true;
         }
         Action::SetAnimStyle(v) => {
@@ -1293,6 +1544,144 @@ fn apply_action(hwnd: HWND, st: &mut ControlState, act: Action, x_dip: f32, rect
             if let Some(t) = THEME_PALETTES.get(idx) {
                 st.settings.apply_theme_preset(t.id);
                 save = true;
+            }
+        }
+        Action::SelectAvatar(idx) => {
+            if let Some(av) = AVATARS.get(idx) {
+                st.settings.avatar_id = av.id.to_string();
+                save = true;
+            }
+        }
+        Action::SelectCustomAvatar => {
+            st.settings.avatar_id = "custom".to_string();
+            save = true;
+        }
+        Action::UploadCustomAvatar => {
+            if let Some(path) = identity_ui::pick_portrait_image() {
+                if let Ok(png) = identity_ui::crop_portrait_to_circle_png(&path) {
+                    if storage::save_custom_avatar_png(&png).is_ok() {
+                        ui.custom_avatar_bmp = decode_png(&ui.rt, &png);
+                        st.settings.avatar_id = "custom".to_string();
+                        save = true;
+                    }
+                }
+            }
+        }
+        Action::SetAvatarFilter(f) => {
+            st.avatar_filter = f;
+        }
+        Action::SetRingColor(hex) => {
+            st.settings.avatar_ring_hex = hex.to_string();
+            save = true;
+        }
+        Action::FocusNameInput => {
+            st.editing_name = !st.editing_name;
+        }
+        Action::MoveModule(idx, dir) => {
+            let target = idx as i32 + dir;
+            if target >= 0 && (target as usize) < st.settings.module_order.len() {
+                st.settings.module_order.swap(idx, target as usize);
+                save = true;
+            }
+        }
+        Action::ToggleModuleEnabled(idx) => {
+            if let Some(mod_id) = st.settings.module_order.get(idx).cloned() {
+                if let Some(pos) = st.settings.disabled_modules.iter().position(|d| *d == mod_id) {
+                    st.settings.disabled_modules.remove(pos);
+                } else {
+                    st.settings.disabled_modules.push(mod_id);
+                }
+                save = true;
+            }
+        }
+        Action::ClearSavedItems => {
+            let _ = storage::selective_clear(true, true, true, false);
+            st.saved_counts = (0, 0, 0);
+        }
+        Action::OpenDataFolder => {
+            let dir = storage::settings_dir().to_string_lossy().to_string();
+            identity_ui::open_folder_or_url(&dir);
+        }
+        Action::OpenWebsite => {
+            identity_ui::open_folder_or_url(OFFICIAL_WEBSITE_URL);
+        }
+        Action::CheckForUpdates => {
+            st.update_status = "Checking for updates...".to_string();
+            let arc = Arc::clone(st_arc);
+            let hwnd_raw = hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let res = updater::check_latest_github_release(PRODUCT_VERSION);
+                let mut guard = arc.lock().unwrap();
+                match res {
+                    Some(info) => {
+                        guard.update_status = format!("Lumora Island v{} is ready to install.", info.version);
+                        guard.pending_update = Some(info);
+                    }
+                    None => {
+                        guard.update_status = format!("Up to date (v{}).", PRODUCT_VERSION);
+                    }
+                }
+                unsafe {
+                    let _ = InvalidateRect(HWND(hwnd_raw as *mut std::ffi::c_void), None, false);
+                }
+            });
+        }
+        Action::InstallFoundUpdate => {
+            if let Some(info) = st.pending_update.clone() {
+                let url = if st.portable {
+                    info.portable_url.clone().or(info.setup_url.clone())
+                } else {
+                    info.setup_url.clone()
+                };
+                if let Some(dl) = url {
+                    st.update_status = format!("Downloading v{}...", info.version);
+                    let arc = Arc::clone(st_arc);
+                    let hwnd_raw = hwnd.0 as isize;
+                    let portable = st.portable;
+                    std::thread::spawn(move || {
+                        let tmp = std::env::temp_dir().join(format!("LumoraIsland-Update-{}.exe", info.version));
+                        let r = updater::download_update_binary(&dl, &tmp, |got, tot| {
+                            if let Some(t) = tot {
+                                if t > 0 {
+                                    let pct = ((got as f32 / t as f32) * 100.0).round() as i32;
+                                    let mut guard = arc.lock().unwrap();
+                                    guard.update_status = format!("Downloading v{}... {}%", info.version, pct);
+                                }
+                            }
+                        });
+                        match r {
+                            Ok(()) => {
+                                if portable {
+                                    if let Ok(cur_exe) = std::env::current_exe() {
+                                        let bat = std::env::temp_dir().join("lumora_portable_swap.cmd");
+                                        let script = format!(
+                                            "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nmove /y \"{}\" \"{}\"\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
+                                            tmp.display(),
+                                            cur_exe.display(),
+                                            cur_exe.display()
+                                        );
+                                        let _ = std::fs::write(&bat, script);
+                                        let _ = std::process::Command::new("cmd")
+                                            .args(["/C", &bat.to_string_lossy()])
+                                            .spawn();
+                                    }
+                                } else {
+                                    let _ = std::process::Command::new(&tmp)
+                                        .args(["--auto-update", "--relaunch"])
+                                        .spawn();
+                                }
+                                std::process::exit(0);
+                            }
+                            Err(e) => {
+                                let mut guard = arc.lock().unwrap();
+                                guard.update_status = format!("Update failed: {e}");
+                                unsafe {
+                                    let _ = InvalidateRect(HWND(hwnd_raw as *mut std::ffi::c_void), None, false);
+                                }
+                            }
+                        }
+                    });
+                }
             }
         }
         Action::Slider(key, min, max) => {
@@ -1351,6 +1740,35 @@ unsafe extern "system" fn control_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            let mut st = ctx.state.lock().unwrap();
+            if st.editing_name {
+                if vk == VK_ESCAPE.0 || vk == VK_RETURN.0 {
+                    st.editing_name = false;
+                    let _ = storage::save_settings(&st.settings);
+                } else if vk == VK_BACK.0 {
+                    st.settings.display_name.pop();
+                    let _ = storage::save_settings(&st.settings);
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            let ch = char::from_u32(wparam.0 as u32);
+            let mut st = ctx.state.lock().unwrap();
+            if st.editing_name {
+                if let Some(c) = ch {
+                    if !c.is_control() && st.settings.display_name.len() < 26 {
+                        st.settings.display_name.push(c);
+                        let _ = storage::save_settings(&st.settings);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32 / ctx.ui.dpi_scale;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / ctx.ui.dpi_scale;
@@ -1362,7 +1780,7 @@ unsafe extern "system" fn control_wnd_proc(
                 .map(|h| (h.rect, h.action))
             {
                 if matches!(hit.1, Action::Slider(_, _, _)) {
-                    apply_action(hwnd, &mut st, hit.1, x, hit.0);
+                    apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, hit.1, x, hit.0);
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }
@@ -1382,7 +1800,10 @@ unsafe extern "system" fn control_wnd_proc(
                 .find(|h| x >= h.rect.left && x <= h.rect.right && y >= h.rect.top && y <= h.rect.bottom)
                 .map(|h| (h.rect, h.action))
             {
-                apply_action(hwnd, &mut st, act, x, rc);
+                apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, act, x, rc);
+                let _ = InvalidateRect(hwnd, None, false);
+            } else if st.editing_name {
+                st.editing_name = false;
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -1397,8 +1818,11 @@ unsafe extern "system" fn control_wnd_proc(
         WM_TIMER => {
             let mut st = ctx.state.lock().unwrap();
             let online = ipc::is_overlay_running();
-            if st.overlay_online != online {
+            let d = storage::load_user_data();
+            let counts = (d.clipboard_items.len(), d.shelf_items.len(), d.notes.len());
+            if st.overlay_online != online || st.saved_counts != counts || !st.update_status.is_empty() {
                 st.overlay_online = online;
+                st.saved_counts = counts;
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -1504,14 +1928,23 @@ fn main() {
             SWP_NOACTIVATE,
         );
 
+        let user_data = storage::load_user_data();
         let state = Arc::new(Mutex::new(ControlState {
             tab: NavTab::Overview,
             scroll_y: 0.0,
             max_scroll: 0.0,
-            settings: storage::load_settings(),
+            settings: user_data.settings.clone(),
             overlay_online: ipc::is_overlay_running(),
             portable: storage::is_portable_mode(),
-            settings_path: storage::settings_path().to_string_lossy().to_string(),
+            avatar_filter: 0,
+            editing_name: false,
+            update_status: String::new(),
+            pending_update: None,
+            saved_counts: (
+                user_data.clipboard_items.len(),
+                user_data.shelf_items.len(),
+                user_data.notes.len(),
+            ),
             hovered_idx: None,
             dragging_slider: None,
             hits: Vec::new(),

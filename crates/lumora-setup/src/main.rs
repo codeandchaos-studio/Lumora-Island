@@ -109,6 +109,9 @@ struct WizardState {
     mode: WizardMode,
     stage: WizardStage,
     is_update: bool,
+    auto_update: bool,
+    relaunch_after: bool,
+    auto_close_at: Option<Instant>,
     options_open: bool,
     cur_height: f32,
     install_opts: InstallOptions,
@@ -554,6 +557,8 @@ impl SetupUi {
             // Quiet minimal top bar (top-left title, top-right minimize & close vectors)
             let top_title = if state.mode == WizardMode::Uninstall {
                 "Lumora Island Uninstaller"
+            } else if state.auto_update {
+                "Lumora Island Updater"
             } else {
                 "Lumora Island Setup"
             };
@@ -1079,7 +1084,17 @@ unsafe extern "system" fn setup_wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
-            let running = ctx.state.lock().unwrap().stage == WizardStage::Running;
+            let (running, should_close) = {
+                let st = ctx.state.lock().unwrap();
+                (
+                    st.stage == WizardStage::Running,
+                    st.auto_close_at.is_some_and(|t| Instant::now() >= t),
+                )
+            };
+            if should_close {
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
+            }
             if running {
                 let _ = InvalidateRect(hwnd, None, false);
             }
@@ -1142,38 +1157,18 @@ fn handle_click(hwnd: HWND, ui: &mut SetupUi, state_arc: &Arc<Mutex<WizardState>
                 st.options_open = false;
                 st.cur_height = WIN_H_BASE;
                 st.progress = 0.08;
-                st.phase = "Preparing Setup...".to_string();
+                st.phase = if st.is_update {
+                    format!("Updating Lumora Island to {}", PRODUCT_VERSION)
+                } else {
+                    "Preparing Setup...".to_string()
+                };
                 st.detail = "Checking installation environment...".to_string();
                 let opts = st.install_opts.clone();
+                let auto_u = st.auto_update;
+                let relaunch = st.relaunch_after;
                 drop(st);
                 sync_window_height(hwnd, ui, WIN_H_BASE);
-                let cloned = Arc::clone(state_arc);
-                let hwnd_raw = hwnd.0 as isize;
-                std::thread::spawn(move || {
-                    let res = perform_install(&opts, |p, phase, detail| {
-                        let mut s = cloned.lock().unwrap();
-                        s.progress = p;
-                        s.phase = phase.to_string();
-                        s.detail = detail.to_string();
-                        unsafe {
-                            let _ = InvalidateRect(HWND(hwnd_raw as *mut _), None, false);
-                        }
-                    });
-                    let mut s = cloned.lock().unwrap();
-                    match res {
-                        Ok(_) => {
-                            s.stage = WizardStage::Done;
-                            s.progress = 1.0;
-                        }
-                        Err(e) => {
-                            s.stage = WizardStage::Failed;
-                            s.error_text = Some(e);
-                        }
-                    }
-                    unsafe {
-                        let _ = InvalidateRect(HWND(hwnd_raw as *mut _), None, false);
-                    }
-                });
+                spawn_install_worker(hwnd, state_arc, opts, auto_u, relaunch);
                 return;
             }
             (WizardMode::Uninstall, WizardStage::Ready) => {
@@ -1232,6 +1227,52 @@ fn handle_click(hwnd: HWND, ui: &mut SetupUi, state_arc: &Arc<Mutex<WizardState>
     }
 }
 
+fn spawn_install_worker(
+    hwnd: HWND,
+    state_arc: &Arc<Mutex<WizardState>>,
+    opts: InstallOptions,
+    auto_update: bool,
+    relaunch_after: bool,
+) {
+    let cloned = Arc::clone(state_arc);
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let res = perform_install(&opts, |p, phase, detail| {
+            let mut s = cloned.lock().unwrap();
+            s.progress = p;
+            s.phase = phase.to_string();
+            s.detail = detail.to_string();
+            unsafe {
+                let _ = InvalidateRect(HWND(hwnd_raw as *mut _), None, false);
+            }
+        });
+        let mut s = cloned.lock().unwrap();
+        match res {
+            Ok(install_dir) => {
+                if relaunch_after {
+                    let ctrl = install_dir.join("lumora-control.exe");
+                    if ctrl.exists() {
+                        let _ = std::process::Command::new(ctrl).spawn();
+                    }
+                }
+                s.stage = WizardStage::Done;
+                s.progress = 1.0;
+                if auto_update {
+                    s.auto_close_at =
+                        Some(Instant::now() + std::time::Duration::from_millis(900));
+                }
+            }
+            Err(e) => {
+                s.stage = WizardStage::Failed;
+                s.error_text = Some(e);
+            }
+        }
+        unsafe {
+            let _ = InvalidateRect(HWND(hwnd_raw as *mut _), None, false);
+        }
+    });
+}
+
 fn detect_mode() -> WizardMode {
     if std::env::args().any(|a| a.eq_ignore_ascii_case("--uninstall")) {
         return WizardMode::Uninstall;
@@ -1252,6 +1293,9 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
         let mode = detect_mode();
+        let auto_update =
+            mode == WizardMode::Install && std::env::args().any(|a| a.eq_ignore_ascii_case("--auto-update"));
+        let relaunch_after = std::env::args().any(|a| a.eq_ignore_ascii_case("--relaunch"));
         let class_name = wide("LumoraIslandSetupWindow");
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
         let wc = WNDCLASSEXW {
@@ -1267,6 +1311,8 @@ fn main() {
         let scr_h = GetSystemMetrics(SM_CYSCREEN);
         let title = wide(if mode == WizardMode::Uninstall {
             "Lumora Island Uninstaller"
+        } else if auto_update {
+            "Lumora Island Updater"
         } else {
             "Lumora Island Setup"
         });
@@ -1332,17 +1378,28 @@ fn main() {
 
         let state = Arc::new(Mutex::new(WizardState {
             mode,
-            stage: WizardStage::Ready,
-            is_update: is_already_installed(),
+            stage: if auto_update { WizardStage::Running } else { WizardStage::Ready },
+            is_update: is_already_installed() || auto_update,
+            auto_update,
+            relaunch_after,
+            auto_close_at: None,
             options_open: false,
             cur_height: WIN_H_BASE,
-            install_opts: opts,
+            install_opts: opts.clone(),
             remove_user_data: false,
             required_label: req,
             available_label: avail,
-            progress: 0.0,
-            phase: String::new(),
-            detail: String::new(),
+            progress: if auto_update { 0.08 } else { 0.0 },
+            phase: if auto_update {
+                format!("Updating Lumora Island to {}", PRODUCT_VERSION)
+            } else {
+                String::new()
+            },
+            detail: if auto_update {
+                "Preserving local data and preparing updated binaries...".to_string()
+            } else {
+                String::new()
+            },
             error_text: None,
             hovered: None,
             hits: Vec::new(),
@@ -1357,6 +1414,9 @@ fn main() {
 
         let _ = SetTimer(hwnd, 1, 33, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
+        if auto_update {
+            spawn_install_worker(hwnd, &state, opts, true, relaunch_after);
+        }
 
         let mut msg = MSG::default();
         loop {

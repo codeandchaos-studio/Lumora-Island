@@ -29,11 +29,20 @@ try {
     }
     $Version = $Version.TrimStart("v", "V")
 
+    $toolchainArgs = @()
     $targetArgs = @()
     $targetBinDir = Join-Path $RepoRoot "target\release"
     if (-not [string]::IsNullOrWhiteSpace($Target)) {
         $targetArgs = @("--target", $Target)
         $targetBinDir = Join-Path $RepoRoot "target\$Target\release"
+    } else {
+        $activeTc = (& rustup show active-toolchain 2>$null) -join " "
+        if ($activeTc -match "gnullvm" -and -not (Get-Command "x86_64-w64-mingw32-clang" -ErrorAction SilentlyContinue)) {
+            $installedTcs = (& rustup toolchain list 2>$null) -join "`n"
+            if ($installedTcs -match "stable-x86_64-pc-windows-gnu") {
+                $toolchainArgs = @("+stable-x86_64-pc-windows-gnu")
+            }
+        }
     }
 
     $offlineArgs = @()
@@ -42,11 +51,11 @@ try {
     }
 
     Write-Host "==> Running lumora-core unit tests..."
-    & cargo test -p lumora-core @targetArgs @offlineArgs
+    & cargo @toolchainArgs test -p lumora-core @targetArgs @offlineArgs
     if ($LASTEXITCODE -ne 0) { throw "lumora-core unit tests failed." }
 
     Write-Host "==> Building release binaries (lumora-overlay, lumora-control)..."
-    & cargo build --release @targetArgs @offlineArgs -p lumora-overlay -p lumora-control
+    & cargo @toolchainArgs build --release @targetArgs @offlineArgs -p lumora-overlay -p lumora-control
     if ($LASTEXITCODE -ne 0) { throw "Failed building lumora-overlay / lumora-control." }
 
     $stageDir = Join-Path $RepoRoot "dist\stage"
@@ -56,7 +65,7 @@ try {
 
     Write-Host "==> Building branded Setup Installer (lumora-setup)..."
     $env:LUMORA_STAGE_DIR = $stageDir
-    & cargo build --release @targetArgs @offlineArgs -p lumora-setup
+    & cargo @toolchainArgs build --release @targetArgs @offlineArgs -p lumora-setup
     if ($LASTEXITCODE -ne 0) { throw "Failed building lumora-setup." }
 
     $releaseDir = Join-Path $RepoRoot "releases\windows"

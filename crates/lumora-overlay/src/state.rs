@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use lumora_core::{RgbaColor, Settings};
 
 pub const SPECTRUM_BANDS: usize = 24;
+pub const SPARKLINE_SAMPLES: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandKind {
@@ -18,6 +19,7 @@ pub enum IslandKind {
     CapsLock,
     Timer,
     DoNotDisturb,
+    ParkedShelf,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +181,23 @@ impl Default for ClipboardSnapshot {
 }
 
 #[derive(Debug, Clone)]
+pub struct ParkedShelfSnapshot {
+    pub label: String,
+    pub stack: String,
+    pub until: Option<Instant>,
+}
+
+impl Default for ParkedShelfSnapshot {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            stack: "Work".to_string(),
+            until: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct CapsLockSnapshot {
     pub caps_on: bool,
     pub num_on: bool,
@@ -232,7 +251,7 @@ pub struct PrivacySnapshot {
     pub cam_active: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct HardwareSnapshot {
     pub cpu_percent: f32,
     pub ram_percent: f32,
@@ -240,6 +259,48 @@ pub struct HardwareSnapshot {
     pub ram_total_gb: f32,
     pub net_down_kbps: f32,
     pub net_up_kbps: f32,
+    pub cpu_history: Vec<f32>,
+    pub ram_history: Vec<f32>,
+}
+
+impl Default for HardwareSnapshot {
+    fn default() -> Self {
+        Self {
+            cpu_percent: 0.0,
+            ram_percent: 0.0,
+            ram_used_gb: 0.0,
+            ram_total_gb: 0.0,
+            net_down_kbps: 0.0,
+            net_up_kbps: 0.0,
+            cpu_history: vec![0.0; SPARKLINE_SAMPLES],
+            ram_history: vec![0.0; SPARKLINE_SAMPLES],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LanDropSnapshot {
+    pub running: bool,
+    pub url: String,
+    pub pin: String,
+    pub last_event: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandBarState {
+    pub active: bool,
+    pub query: String,
+    pub output: String,
+}
+
+impl Default for CommandBarState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            query: String::new(),
+            output: "Type math (= 1450*0.18), unit (1080px to rem), or 25m focus".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -255,11 +316,19 @@ pub struct SharedState {
     pub bluetooth: BluetoothSnapshot,
     pub notification: NotificationSnapshot,
     pub clipboard: ClipboardSnapshot,
+    pub parked_shelf: ParkedShelfSnapshot,
     pub caps_lock: CapsLockSnapshot,
     pub timer: TimerSnapshot,
     pub dnd: DndSnapshot,
     pub privacy: PrivacySnapshot,
     pub hardware: HardwareSnapshot,
+    pub lan_drop: LanDropSnapshot,
+    pub command_bar: CommandBarState,
+    pub active_shelf_stack: String,
+    pub clipboard_search: String,
+    pub converter_value: f64,
+    pub converter_mode: usize,
+    pub temp_fahrenheit: bool,
     pub media_command_queue: Vec<MediaCommand>,
 }
 
@@ -286,11 +355,19 @@ impl Default for SharedState {
             bluetooth: BluetoothSnapshot::default(),
             notification: NotificationSnapshot::default(),
             clipboard: ClipboardSnapshot::default(),
+            parked_shelf: ParkedShelfSnapshot::default(),
             caps_lock: CapsLockSnapshot::default(),
             timer: TimerSnapshot::default(),
             dnd: DndSnapshot::default(),
             privacy: PrivacySnapshot::default(),
             hardware: HardwareSnapshot::default(),
+            lan_drop: LanDropSnapshot::default(),
+            command_bar: CommandBarState::default(),
+            active_shelf_stack: "Work".to_string(),
+            clipboard_search: String::new(),
+            converter_value: 144.0,
+            converter_mode: 0,
+            temp_fahrenheit: false,
             media_command_queue: Vec::new(),
         }
     }
@@ -301,6 +378,9 @@ pub static GLOBAL_STATE: LazyLock<Mutex<SharedState>> = LazyLock::new(|| Mutex::
 pub fn choose_active_kind(state: &SharedState, settings: &Settings, now: Instant) -> IslandKind {
     let active_until = |t: Option<Instant>| t.map(|end| end > now).unwrap_or(false);
 
+    if active_until(state.parked_shelf.until) {
+        return IslandKind::ParkedShelf;
+    }
     if settings.volume && active_until(state.volume.until) {
         return IslandKind::Volume;
     }
@@ -317,12 +397,13 @@ pub fn choose_active_kind(state: &SharedState, settings: &Settings, now: Instant
         return IslandKind::DoNotDisturb;
     }
     if settings.notifications
+        && !settings.privacy_shield
         && active_until(state.notification.until)
         && !(settings.notification_respect_dnd && state.dnd.enabled)
     {
         return IslandKind::Notification;
     }
-    if settings.clipboard && active_until(state.clipboard.until) {
+    if settings.clipboard && !settings.privacy_shield && active_until(state.clipboard.until) {
         return IslandKind::Clipboard;
     }
     if settings.battery && active_until(state.battery.until) {
@@ -370,4 +451,93 @@ pub fn tick_timer(dt: f32) {
             state.timer.finished_until = Some(Instant::now() + Duration::from_secs(4));
         }
     }
+}
+
+pub fn evaluate_command(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return "Type math (= 1450*0.18), unit (1080px to rem), or 25m focus".to_string();
+    }
+    if let Some(expr) = s.strip_prefix('=') {
+        let e = expr.trim();
+        if let Some(val) = eval_simple_math(e) {
+            return format!("= {:.4}", val)
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string();
+        }
+        return "Check math expression (+ - * /)".to_string();
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.ends_with("px to rem") || lower.ends_with("px->rem") {
+        let num: String = lower.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        if let Ok(v) = num.parse::<f64>() {
+            return format!("{v} px = {:.3} rem", v / 16.0);
+        }
+    }
+    if lower.ends_with("km to mi") || lower.ends_with("km->mi") {
+        let num: String = lower.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        if let Ok(v) = num.parse::<f64>() {
+            return format!("{v} km = {:.2} mi", v * 0.621371);
+        }
+    }
+    if lower.contains("focus") || lower == "25m" {
+        return "Press Enter to start 25:00 Focus timer".to_string();
+    }
+    if lower.contains("clip") {
+        return "Press Enter to open Clipboard Vault".to_string();
+    }
+    format!("Ready: {s}")
+}
+
+fn eval_simple_math(expr: &str) -> Option<f64> {
+    let clean: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.is_empty() || !clean.chars().all(|c| c.is_ascii_digit() || "+-*/.".contains(c)) {
+        return None;
+    }
+    // Simple left-to-right precedence parser (+,- then *,/)
+    let mut nums = Vec::new();
+    let mut ops = Vec::new();
+    let mut cur = String::new();
+    for (i, ch) in clean.chars().enumerate() {
+        if "+-*/".contains(ch) && !(ch == '-' && (i == 0 || cur.is_empty())) {
+            nums.push(cur.parse::<f64>().ok()?);
+            cur.clear();
+            ops.push(ch);
+        } else {
+            cur.push(ch);
+        }
+    }
+    if cur.is_empty() {
+        return None;
+    }
+    nums.push(cur.parse::<f64>().ok()?);
+
+    let mut i = 0;
+    while i < ops.len() {
+        if ops[i] == '*' || ops[i] == '/' {
+            let rhs = nums.remove(i + 1);
+            let lhs = nums[i];
+            nums[i] = if ops[i] == '*' {
+                lhs * rhs
+            } else if rhs.abs() > 1e-12 {
+                lhs / rhs
+            } else {
+                return None;
+            };
+            ops.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+
+    let mut acc = nums[0];
+    for (idx, op) in ops.iter().enumerate() {
+        match op {
+            '+' => acc += nums[idx + 1],
+            '-' => acc -= nums[idx + 1],
+            _ => {}
+        }
+    }
+    Some(acc)
 }

@@ -1,7 +1,12 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::PathBuf;
 
-use crate::brand::{APP_DATA_DIR_NAME, PORTABLE_MARKER_NAME, SETTINGS_FILE_NAME, STARTUP_REG_VALUE};
+use crate::brand::{
+    APP_DATA_DIR_NAME, AVATARS_DIR_NAME, DATA_BACKUP_FILE_NAME, DATA_FILE_NAME,
+    PORTABLE_MARKER_NAME, SETTINGS_FILE_NAME, SHELF_DIR_NAME, STARTUP_REG_VALUE,
+};
+use crate::data::LumoraUserData;
 use crate::ipc;
 use crate::settings::Settings;
 
@@ -16,7 +21,10 @@ pub fn is_portable_mode() -> bool {
         return true;
     }
     if let Some(dir) = exe_dir() {
-        if dir.join(PORTABLE_MARKER_NAME).exists() || dir.join(SETTINGS_FILE_NAME).exists() {
+        if dir.join(PORTABLE_MARKER_NAME).exists()
+            || dir.join(DATA_FILE_NAME).exists()
+            || dir.join(SETTINGS_FILE_NAME).exists()
+        {
             return true;
         }
     }
@@ -35,38 +43,162 @@ pub fn settings_dir() -> PathBuf {
     exe_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+pub fn data_path() -> PathBuf {
+    settings_dir().join(DATA_FILE_NAME)
+}
+
+pub fn data_backup_path() -> PathBuf {
+    settings_dir().join(DATA_BACKUP_FILE_NAME)
+}
+
 pub fn settings_path() -> PathBuf {
+    data_path()
+}
+
+pub fn legacy_settings_path() -> PathBuf {
     settings_dir().join(SETTINGS_FILE_NAME)
 }
 
-pub fn load_settings() -> Settings {
-    let path = settings_path();
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<Settings>(&raw) {
+pub fn avatars_dir() -> PathBuf {
+    settings_dir().join(AVATARS_DIR_NAME)
+}
+
+pub fn shelf_dir() -> PathBuf {
+    settings_dir().join(SHELF_DIR_NAME)
+}
+
+pub fn custom_avatar_path() -> PathBuf {
+    avatars_dir().join("custom.png")
+}
+
+pub fn load_user_data_from_dir(dir: &PathBuf) -> LumoraUserData {
+    let primary = dir.join(DATA_FILE_NAME);
+    if let Ok(raw) = fs::read_to_string(&primary) {
+        if let Ok(parsed) = serde_json::from_str::<LumoraUserData>(&raw) {
             return parsed.sanitized();
         }
     }
-    Settings::default()
+
+    let backup = dir.join(DATA_BACKUP_FILE_NAME);
+    if let Ok(raw) = fs::read_to_string(&backup) {
+        if let Ok(parsed) = serde_json::from_str::<LumoraUserData>(&raw) {
+            return parsed.sanitized();
+        }
+    }
+
+    let legacy = dir.join(SETTINGS_FILE_NAME);
+    if let Ok(raw) = fs::read_to_string(&legacy) {
+        if let Ok(legacy_settings) = serde_json::from_str::<Settings>(&raw) {
+            let mut migrated = LumoraUserData::default();
+            migrated.settings = legacy_settings;
+            return migrated.sanitized();
+        }
+    }
+
+    LumoraUserData::default()
+}
+
+pub fn save_user_data_to_dir(dir: &PathBuf, data: &LumoraUserData) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Failed creating data directory: {e}"))?;
+
+    let clean = data.clone().sanitized();
+    let json = serde_json::to_string_pretty(&clean)
+        .map_err(|e| format!("Failed serializing data: {e}"))?;
+
+    let primary = dir.join(DATA_FILE_NAME);
+    let backup = dir.join(DATA_BACKUP_FILE_NAME);
+    let tmp_path = dir.join("lumora_data.json.tmp");
+
+    {
+        let mut f = File::create(&tmp_path).map_err(|e| format!("Failed creating temp file: {e}"))?;
+        f.write_all(json.as_bytes())
+            .map_err(|e| format!("Failed writing data: {e}"))?;
+        let _ = f.sync_all();
+    }
+
+    if primary.exists() {
+        let _ = fs::copy(&primary, &backup);
+        let _ = fs::remove_file(&primary);
+    }
+    fs::rename(&tmp_path, &primary).map_err(|e| format!("Failed replacing data file: {e}"))?;
+    Ok(())
+}
+
+/// Ensures lumora_data.json exists for the active user without overwriting existing data.
+pub fn ensure_user_data_initialized() -> Result<(), String> {
+    let dir = settings_dir();
+    let primary = dir.join(DATA_FILE_NAME);
+    if primary.exists() {
+        return Ok(());
+    }
+    let initial = load_user_data_from_dir(&dir);
+    save_user_data_to_dir(&dir, &initial)
+}
+
+pub fn load_user_data() -> LumoraUserData {
+    load_user_data_from_dir(&settings_dir())
+}
+
+pub fn save_user_data(data: &LumoraUserData) -> Result<(), String> {
+    let dir = settings_dir();
+    save_user_data_to_dir(&dir, data)?;
+    ipc::signal_data_changed();
+    ipc::signal_settings_changed();
+    Ok(())
+}
+
+pub fn load_settings() -> Settings {
+    load_user_data().settings
 }
 
 pub fn save_settings(settings: &Settings) -> Result<(), String> {
     let dir = settings_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating settings directory: {e}"))?;
-
-    let clean = settings.clone().sanitized();
-    let json = serde_json::to_string_pretty(&clean)
-        .map_err(|e| format!("Failed serializing settings: {e}"))?;
-
-    let path = dir.join(SETTINGS_FILE_NAME);
-    let tmp_path = dir.join("settings.json.tmp");
-    fs::write(&tmp_path, json).map_err(|e| format!("Failed writing settings: {e}"))?;
-    if path.exists() {
-        let _ = fs::remove_file(&path);
-    }
-    fs::rename(&tmp_path, &path).map_err(|e| format!("Failed replacing settings file: {e}"))?;
-
+    let mut data = load_user_data_from_dir(&dir);
+    data.settings = settings.clone();
+    save_user_data_to_dir(&dir, &data)?;
     ipc::signal_settings_changed();
+    ipc::signal_data_changed();
     Ok(())
+}
+
+pub fn save_custom_avatar_png(png_bytes: &[u8]) -> Result<String, String> {
+    let dir = avatars_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating avatar folder: {e}"))?;
+    let target = custom_avatar_path();
+    fs::write(&target, png_bytes).map_err(|e| format!("Failed saving custom avatar: {e}"))?;
+
+    let mut data = load_user_data();
+    data.custom_avatar_file = Some("custom.png".to_string());
+    data.settings.avatar_id = "custom".to_string();
+    save_user_data(&data)?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+pub fn load_custom_avatar_png() -> Option<Vec<u8>> {
+    fs::read(custom_avatar_path()).ok()
+}
+
+pub fn selective_clear(
+    clear_clipboard: bool,
+    clear_shelf: bool,
+    clear_notes: bool,
+    clear_screen_time: bool,
+) -> Result<(), String> {
+    let mut data = load_user_data();
+    if clear_clipboard {
+        data.clipboard_items.clear();
+    }
+    if clear_shelf {
+        data.shelf_items.clear();
+    }
+    if clear_notes {
+        data.notes.clear();
+    }
+    if clear_screen_time {
+        data.screen_time.today_seconds.clear();
+        data.screen_time.total_seconds.clear();
+    }
+    save_user_data(&data)
 }
 
 #[cfg(windows)]

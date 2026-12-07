@@ -73,11 +73,14 @@ try {
         )
         Set-Content -Path $cargoTomlPath -Value $updatedToml -NoNewline -Encoding UTF8
 
-        # Refresh Cargo.lock cleanly
-        & cargo metadata --format-version 1 --offline > $null
+        # Refresh Cargo.lock cleanly without downloading new crates
+        & cargo update --workspace --offline 2>$null
         if ($LASTEXITCODE -ne 0) {
-            & cargo metadata --format-version 1 > $null
-            if ($LASTEXITCODE -ne 0) { throw "Failed updating Cargo.lock for version $nextVersion." }
+            & cargo metadata --format-version 1 --offline > $null
+            if ($LASTEXITCODE -ne 0) {
+                & cargo metadata --format-version 1 > $null
+                if ($LASTEXITCODE -ne 0) { throw "Failed updating Cargo.lock for version $nextVersion." }
+            }
         }
 
         # Sync MSIX manifest version
@@ -93,6 +96,8 @@ try {
         if (Test-Path $readmePath) {
             $readme = Get-Content $readmePath -Raw
             $readme = [regex]::Replace($readme, 'Lumora Island \(v\d+\.\d+\.\d+\)', "Lumora Island (v$nextVersion)")
+            $readme = [regex]::Replace($readme, 'Lumora Island \(`v\d+\.\d+\.\d+`\)', "Lumora Island (``v$nextVersion``)")
+            $readme = [regex]::Replace($readme, 'VERSION-v\d+\.\d+\.\d+', "VERSION-v$nextVersion")
             $readme = [regex]::Replace($readme, 'LumoraIsland-Setup-\d+\.\d+\.\d+\.exe', "LumoraIsland-Setup-$nextVersion.exe")
             $readme = [regex]::Replace($readme, 'LumoraIsland-Portable-\d+\.\d+\.\d+\.exe', "LumoraIsland-Portable-$nextVersion.exe")
             Set-Content -Path $readmePath -Value $readme -NoNewline -Encoding UTF8

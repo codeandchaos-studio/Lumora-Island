@@ -3,7 +3,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::time::Instant;
 
 use lumora_core::{
-    ClockFormat, ContourBorderMode, ProgressStyle, RgbaColor, Settings, ShapeStyle, SpectrumStyle,
+    ClockFormat, ContourBorderMode, EdgeLightMode, LumoraUserData, ProgressStyle, RgbaColor,
+    Settings, ShapeStyle, SpectrumStyle, find_avatar, storage,
 };
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{POINT, SIZE, SYSTEMTIME};
@@ -56,6 +57,18 @@ pub enum HitAction {
     TimerTogglePause,
     TimerStop,
     OpenControl,
+    ShelfStack(bool),
+    OpenShelfItem(usize),
+    RemoveShelfItem(usize),
+    ClearShelfStack,
+    PinClip(u64),
+    CopyClip(u64),
+    ToggleDropPin,
+    ToggleNote(u64),
+    CycleConvMode,
+    StepConvVal(i32),
+    ToggleTempUnit,
+    CloseCommandBar,
 }
 
 #[inline]
@@ -70,15 +83,17 @@ fn d2d_color(c: RgbaColor, alpha_mul: f32) -> D2D1_COLOR_F {
 
 pub struct IslandRenderer {
     d2d_factory: ID2D1Factory,
-    dwrite_factory: IDWriteFactory,
+    pub(crate) dwrite_factory: IDWriteFactory,
     dc_target: ID2D1DCRenderTarget,
-    render_target: ID2D1RenderTarget,
+    pub(crate) render_target: ID2D1RenderTarget,
     mem_dc: HDC,
     dib_bitmap: HBITMAP,
     dib_width: i32,
     dib_height: i32,
     cached_art_gen: u64,
     cached_art_bitmap: Option<ID2D1Bitmap>,
+    cached_avatar_key: String,
+    pub(crate) cached_avatar_bitmap: Option<ID2D1Bitmap>,
     pub hit_targets: Vec<HitTarget>,
     pub last_scrubber_rect: Option<D2D_RECT_F>,
 }
@@ -116,6 +131,8 @@ impl IslandRenderer {
                 dib_height: 0,
                 cached_art_gen: 0,
                 cached_art_bitmap: None,
+                cached_avatar_key: String::new(),
+                cached_avatar_bitmap: None,
                 hit_targets: Vec::new(),
                 last_scrubber_rect: None,
             })
@@ -167,7 +184,7 @@ impl IslandRenderer {
         false
     }
 
-    fn text_format(
+    pub(crate) fn text_format(
         &self,
         font_family: &str,
         size: f32,
@@ -208,11 +225,11 @@ impl IslandRenderer {
         }
     }
 
-    fn brush(&self, c: RgbaColor, alpha_mul: f32) -> windows::core::Result<ID2D1SolidColorBrush> {
+    pub(crate) fn brush(&self, c: RgbaColor, alpha_mul: f32) -> windows::core::Result<ID2D1SolidColorBrush> {
         unsafe { self.render_target.CreateSolidColorBrush(&d2d_color(c, alpha_mul), None) }
     }
 
-    fn draw_text(
+    pub(crate) fn draw_text(
         &self,
         text: &str,
         rect: D2D_RECT_F,
@@ -265,6 +282,110 @@ impl IslandRenderer {
         }
     }
 
+    fn sync_avatar_bitmap(&mut self, settings: &Settings, user_data: &LumoraUserData) {
+        let key = if settings.avatar_id.eq_ignore_ascii_case("custom") {
+            format!(
+                "custom:{}",
+                user_data.custom_avatar_file.as_deref().unwrap_or("")
+            )
+        } else {
+            settings.avatar_id.clone()
+        };
+        if key == self.cached_avatar_key && self.cached_avatar_bitmap.is_some() {
+            return;
+        }
+        self.cached_avatar_key = key;
+        self.cached_avatar_bitmap = None;
+
+        let custom_bytes;
+        let bytes: &[u8] = if settings.avatar_id.eq_ignore_ascii_case("custom") {
+            custom_bytes = storage::load_custom_avatar_png();
+            if let Some(ref b) = custom_bytes {
+                b.as_slice()
+            } else {
+                find_avatar("boy_01").png_bytes
+            }
+        } else {
+            find_avatar(&settings.avatar_id).png_bytes
+        };
+
+        unsafe {
+            use windows::Win32::Graphics::Imaging::{
+                CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+                WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+                WICDecodeMetadataCacheOnDemand,
+            };
+            use windows::Win32::System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            };
+
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let Ok(wic): windows::core::Result<IWICImagingFactory> =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+            else {
+                return;
+            };
+            let Ok(stream) = wic.CreateStream() else {
+                return;
+            };
+            if stream.InitializeFromMemory(bytes).is_err() {
+                return;
+            }
+            let Ok(dec) = wic.CreateDecoderFromStream(
+                &stream,
+                std::ptr::null(),
+                WICDecodeMetadataCacheOnDemand,
+            ) else {
+                return;
+            };
+            let Ok(frame) = dec.GetFrame(0) else {
+                return;
+            };
+            let Ok(conv) = wic.CreateFormatConverter() else {
+                return;
+            };
+            if conv
+                .Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .is_err()
+            {
+                return;
+            }
+            let (mut w, mut h) = (0u32, 0u32);
+            let _ = conv.GetSize(&mut w, &mut h);
+            if w == 0 || h == 0 {
+                return;
+            }
+            let stride = w * 4;
+            let mut px = vec![0u8; (stride * h) as usize];
+            if conv.CopyPixels(std::ptr::null(), stride, &mut px).is_err() {
+                return;
+            }
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            if let Ok(bmp) = self.render_target.CreateBitmap(
+                D2D_SIZE_U { width: w, height: h },
+                Some(px.as_ptr().cast()),
+                stride,
+                &props,
+            ) {
+                self.cached_avatar_bitmap = Some(bmp);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn render_frame(
         &mut self,
@@ -281,7 +402,8 @@ impl IslandRenderer {
         hovered_btn: Option<usize>,
         settings: &Settings,
         state: &SharedState,
-        now: Instant,
+        user_data: &LumoraUserData,
+        _now: Instant,
         time_sec: f64,
     ) {
         self.hit_targets.clear();
@@ -294,6 +416,7 @@ impl IslandRenderer {
         }
 
         self.sync_album_art(state);
+        self.sync_avatar_bitmap(settings, user_data);
 
         let colors = settings.resolved_colors();
         let accent = match settings.accent_mode {
@@ -308,9 +431,11 @@ impl IslandRenderer {
             settings.pill_opacity
         };
 
-        let is_notch = settings.shape_style == ShapeStyle::Notch && !settings.position.is_bottom();
+        let is_notch = matches!(settings.shape_style, ShapeStyle::Notch | ShapeStyle::Line)
+            && !settings.position.is_bottom();
         let corner_r = match settings.shape_style {
             ShapeStyle::Win11 => 14.0,
+            ShapeStyle::Line => (pill_h * 0.45).min(18.0),
             ShapeStyle::Notch => (pill_h * 0.42).min(24.0),
             ShapeStyle::Pill => (pill_h * 0.5).min(28.0),
         };
@@ -452,6 +577,7 @@ impl IslandRenderer {
             );
 
             match kind {
+                IslandKind::ParkedShelf => self.draw_parked_shelf(content, state, colors.fg, colors.secondary, accent, settings, opacity),
                 IslandKind::Volume => self.draw_volume(content, state, colors.fg, colors.secondary, accent, settings, opacity),
                 IslandKind::Brightness => self.draw_brightness(content, state, colors.fg, colors.secondary, accent, settings, opacity),
                 IslandKind::Battery => self.draw_battery(content, state, colors.fg, colors.secondary, accent, settings, opacity),
@@ -472,9 +598,24 @@ impl IslandRenderer {
                 }
                 IslandKind::Idle => {
                     if expanded {
-                        self.draw_idle_dashboard(
-                            content, state, colors.fg, colors.secondary, accent, active_tab, settings, opacity, now,
+                        crate::renderer_v2::draw_expanded_v2(
+                            self, content, state, user_data, colors.fg, colors.secondary, accent, active_tab, settings, opacity,
                         );
+                    } else if settings.shape_style == ShapeStyle::Line && pill_h <= 14.0 {
+                        // Ultra-slim resting line
+                        if let Ok(line_br) = self.brush(accent, 0.72 * opacity) {
+                            let bar = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: content.left + 26.0,
+                                    top: content.bottom - 4.0,
+                                    right: content.right - 26.0,
+                                    bottom: content.bottom - 1.5,
+                                },
+                                radiusX: 1.5,
+                                radiusY: 1.5,
+                            };
+                            self.render_target.FillRoundedRectangle(&bar, &line_br);
+                        }
                     } else {
                         self.draw_idle_pill(content, state, colors.fg, colors.secondary, accent, settings, opacity, time_sec);
                     }
@@ -482,6 +623,7 @@ impl IslandRenderer {
             }
 
             self.render_target.PopAxisAlignedClip();
+            self.paint_edge_light(content, corner_r, accent, state, settings, opacity, time_sec);
             let _ = self.render_target.EndDraw(None, None);
 
             // Present via UpdateLayeredWindow
@@ -564,6 +706,126 @@ impl IslandRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn paint_edge_light(
+        &self,
+        rect: D2D_RECT_F,
+        corner_r: f32,
+        accent: RgbaColor,
+        state: &SharedState,
+        settings: &Settings,
+        opacity: f32,
+        time_sec: f64,
+    ) {
+        match settings.edge_light_mode {
+            EdgeLightMode::Off => {}
+            EdgeLightMode::Breathe | EdgeLightMode::AudioPulse => {
+                let amp = if settings.edge_light_mode == EdgeLightMode::AudioPulse {
+                    let avg = state.spectrum_bands.iter().sum::<f32>() / (state.spectrum_bands.len() as f32);
+                    (0.25 + avg * 1.8).clamp(0.18, 0.95)
+                } else {
+                    0.32 + 0.45 * (0.5 + 0.5 * (time_sec as f32 * 2.1).sin())
+                };
+                if let Ok(br) = self.brush(accent, amp * opacity) {
+                    self.render_target.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: rect.left - 0.5,
+                                top: rect.top - 0.5,
+                                right: rect.right + 0.5,
+                                bottom: rect.bottom + 0.5,
+                            },
+                            radiusX: corner_r,
+                            radiusY: corner_r,
+                        },
+                        &br,
+                        2.0,
+                        None,
+                    );
+                }
+            }
+            EdgeLightMode::Comet | EdgeLightMode::TwinComets => {
+                let span = (rect.right - rect.left - 42.0).max(20.0);
+                let t = (time_sec as f32 * 0.45).fract();
+                let x0 = rect.left + 12.0 + t * span;
+                if let Ok(br) = self.brush(accent, 0.92 * opacity) {
+                    self.render_target.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: x0,
+                                top: rect.bottom - 2.5,
+                                right: (x0 + 36.0).min(rect.right - 8.0),
+                                bottom: rect.bottom + 0.5,
+                            },
+                            radiusX: 1.5,
+                            radiusY: 1.5,
+                        },
+                        &br,
+                    );
+                    if settings.edge_light_mode == EdgeLightMode::TwinComets {
+                        let x1 = rect.right - 12.0 - t * span;
+                        self.render_target.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: (x1 - 36.0).max(rect.left + 8.0),
+                                    top: rect.top - 0.5,
+                                    right: x1,
+                                    bottom: rect.top + 2.5,
+                                },
+                                radiusX: 1.5,
+                                radiusY: 1.5,
+                            },
+                            &br,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn draw_avatar_circle(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        settings: &Settings,
+        accent: RgbaColor,
+        fg: RgbaColor,
+        opacity: f32,
+    ) {
+        if !settings.avatar_ring_hex.eq_ignore_ascii_case("transparent") {
+            let ring_col = RgbaColor::from_hex(&settings.avatar_ring_hex, accent);
+            if let Ok(ring_br) = self.brush(ring_col, 0.92 * opacity) {
+                self.render_target.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: radius + 1.8,
+                        radiusY: radius + 1.8,
+                    },
+                    &ring_br,
+                );
+            }
+        }
+        if let Some(ref bmp) = self.cached_avatar_bitmap {
+            let dst = D2D_RECT_F {
+                left: cx - radius,
+                top: cy - radius,
+                right: cx + radius,
+                bottom: cy + radius,
+            };
+            self.render_target.DrawBitmap(
+                bmp,
+                Some(&dst),
+                opacity,
+                windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        } else {
+            self.draw_lumora_emblem(cx, cy, accent, fg, opacity, 0.0);
+        }
+    }
+
     unsafe fn draw_lumora_emblem(&self, cx: f32, cy: f32, accent: RgbaColor, fg: RgbaColor, opacity: f32, time_sec: f64) {
         let pulse = 0.72 + 0.28 * (time_sec as f32 * 2.2).sin();
         if let Ok(glow_br) = self.brush(accent, 0.25 * pulse * opacity) {
@@ -606,7 +868,7 @@ impl IslandRenderer {
         time_sec: f64,
     ) {
         let cy = (rect.top + rect.bottom) * 0.5;
-        self.draw_lumora_emblem(rect.left + 20.0, cy, accent, fg, opacity, time_sec);
+        self.draw_avatar_circle(rect.left + 20.0, cy, 11.5, settings, accent, fg, opacity);
 
         let now = local_system_time();
         let clock_str = format_clock(&now, settings);
@@ -616,7 +878,9 @@ impl IslandRenderer {
             now.wDay,
             short_month(now.wMonth)
         );
-        let display = if settings.date_first {
+        let display = if settings.status_banner_enabled && !settings.status_banner_text.trim().is_empty() {
+            settings.status_banner_text.trim().to_string()
+        } else if settings.date_first {
             format!("{}  {}", date_str, clock_str)
         } else {
             format!("{}  {}", clock_str, date_str)
@@ -688,6 +952,7 @@ impl IslandRenderer {
         }
     }
 
+    #[allow(dead_code, clippy::too_many_arguments)]
     unsafe fn draw_idle_dashboard(
         &mut self,
         rect: D2D_RECT_F,
@@ -1751,6 +2016,30 @@ impl IslandRenderer {
             );
             self.draw_text(&state.caps_lock.label, rect, &fmt, &fg_br);
         }
+    }
+
+    unsafe fn draw_parked_shelf(
+        &self,
+        rect: D2D_RECT_F,
+        state: &SharedState,
+        fg: RgbaColor,
+        sec: RgbaColor,
+        accent: RgbaColor,
+        settings: &Settings,
+        opacity: f32,
+    ) {
+        let ok_col = RgbaColor::new(0.20, 0.83, 0.60, 1.0);
+        self.draw_two_col(
+            rect,
+            &state.parked_shelf.label,
+            &state.parked_shelf.stack,
+            ok_col,
+            sec,
+            accent,
+            settings,
+            opacity,
+        );
+        let _ = fg;
     }
 
     unsafe fn draw_clipboard(

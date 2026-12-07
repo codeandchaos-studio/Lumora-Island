@@ -1,4 +1,7 @@
-use crate::brand::{CONTROL_WAKE_EVENT_NAME, SETTINGS_EVENT_NAME, TOGGLE_VISIBILITY_EVENT_NAME};
+use crate::brand::{
+    CONTROL_WAKE_EVENT_NAME, DATA_CHANGED_EVENT_NAME, SETTINGS_EVENT_NAME,
+    TOGGLE_VISIBILITY_EVENT_NAME,
+};
 
 #[cfg(windows)]
 fn pulse_named_event(name: &str) {
@@ -22,6 +25,10 @@ fn pulse_named_event(_name: &str) {}
 
 pub fn signal_settings_changed() {
     pulse_named_event(SETTINGS_EVENT_NAME);
+}
+
+pub fn signal_data_changed() {
+    pulse_named_event(DATA_CHANGED_EVENT_NAME);
 }
 
 pub fn signal_control_wake() {

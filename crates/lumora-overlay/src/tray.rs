@@ -23,6 +23,7 @@ pub const CMD_TOGGLE_ENABLED: usize = 1002;
 pub const CMD_SHAPE_NOTCH: usize = 1010;
 pub const CMD_SHAPE_PILL: usize = 1011;
 pub const CMD_SHAPE_WIN11: usize = 1012;
+pub const CMD_SHAPE_LINE: usize = 1013;
 pub const CMD_TIMER_5M: usize = 1020;
 pub const CMD_TIMER_25M: usize = 1021;
 pub const CMD_TIMER_STOP: usize = 1022;
@@ -140,6 +141,16 @@ impl TrayIcon {
                 },
                 CMD_SHAPE_WIN11,
                 "Windows 11 Card",
+            );
+            append_str(
+                shape_menu,
+                if settings.shape_style == ShapeStyle::Line {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                },
+                CMD_SHAPE_LINE,
+                "Ultra-Slim Line",
             );
             append_str(menu, MF_POPUP, shape_menu.0 as usize, "Island Shape");
 
