@@ -21,14 +21,22 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 pub fn pick_portrait_image() -> Option<PathBuf> {
+    pick_file_with_filter("Choose Portrait Image", "Images (*.png; *.jpg; *.jpeg)", "*.png;*.jpg;*.jpeg;*.webp;*.bmp")
+}
+
+pub fn pick_any_file() -> Option<PathBuf> {
+    pick_file_with_filter("Add File to Lumora Shelf", "All Files (*.*)", "*.*")
+}
+
+fn pick_file_with_filter(title_str: &str, filter_name: &str, filter_spec: &str) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let _ = dialog.SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-        let title = wide("Choose Portrait Image");
+        let title = wide(title_str);
         let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
-        let fname = wide("Images (*.png; *.jpg; *.jpeg)");
-        let fspec = wide("*.png;*.jpg;*.jpeg;*.webp;*.bmp");
+        let fname = wide(filter_name);
+        let fspec = wide(filter_spec);
         let filters = [COMDLG_FILTERSPEC {
             pszName: PCWSTR(fname.as_ptr()),
             pszSpec: PCWSTR(fspec.as_ptr()),

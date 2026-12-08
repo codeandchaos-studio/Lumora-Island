@@ -187,16 +187,7 @@ pub struct Settings {
     pub clock_format: ClockFormat,
     pub date_first: bool,
     pub media_pill_clock: bool,
-
-    // Staged v1.1+ Modules (opt-in / upcoming releases)
-    pub weather: bool,
-    pub weather_city: String,
-    pub weather_fahrenheit: bool,
-    pub lyrics: bool,
-    pub karaoke_lyrics: bool,
-    pub quick_lookup: bool,
     pub file_tray: bool,
-    pub game_overlay: bool,
 
     // Behavior & Shortcuts
     pub always_on_top: bool,
@@ -212,7 +203,7 @@ pub struct Settings {
     pub hide_show_key: String,
     pub language: String,
 
-    // Companion Identity & v2.0 Capabilities
+    // Companion Identity & v2 Capabilities
     pub display_name: String,
     pub avatar_id: String,
     pub avatar_ring_hex: String,
@@ -223,15 +214,16 @@ pub struct Settings {
     pub privacy_shield: bool,
     pub auto_profile_games: bool,
     pub auto_profile_meetings: bool,
-    pub status_banner_enabled: bool,
-    pub status_banner_text: String,
     pub command_bar_hotkey_enabled: bool,
     pub command_bar_modifiers: String,
     pub command_bar_key: String,
     pub screen_time_enabled: bool,
     pub notes_enabled: bool,
-    pub lumora_drop_enabled: bool,
-    pub lumora_drop_pin: bool,
+    pub show_speed_in_pill: bool,
+    pub tray_dock_enabled: bool,
+    pub quick_actions_enabled: bool,
+    pub enabled_quick_tools: Vec<String>,
+    pub pinned_tray_apps: Vec<String>,
     pub auto_check_updates: bool,
     pub skipped_update_version: String,
 
@@ -304,26 +296,18 @@ impl Default for Settings {
             privacy_dots_mic: true,
             privacy_dots_cam: true,
             privacy_dots_pulse: true,
-            mic_dot_hex: "#FF9500".to_string(),
+            mic_dot_hex: "#EF4444".to_string(),
             cam_dot_hex: "#22C55E".to_string(),
             hardware_monitor: true,
             show_seconds: false,
             clock_format: ClockFormat::System,
             date_first: false,
             media_pill_clock: false,
-
-            weather: false,
-            weather_city: String::new(),
-            weather_fahrenheit: false,
-            lyrics: false,
-            karaoke_lyrics: false,
-            quick_lookup: true,
             file_tray: true,
-            game_overlay: false,
 
             always_on_top: true,
             expand_on_hover: true,
-            unhide_on_hover: true,
+            unhide_on_hover: false,
             auto_hide_fullscreen: true,
             auto_hide_idle_seconds: 0,
             launch_at_startup: true,
@@ -340,25 +324,35 @@ impl Default for Settings {
                 "overview".to_string(),
                 "shelf".to_string(),
                 "clipboard".to_string(),
-                "drop".to_string(),
                 "focus".to_string(),
                 "system".to_string(),
-                "weather".to_string(),
             ],
             disabled_modules: Vec::new(),
             drag_to_wake_shelf: true,
             privacy_shield: false,
             auto_profile_games: false,
             auto_profile_meetings: false,
-            status_banner_enabled: false,
-            status_banner_text: "On a Call".to_string(),
             command_bar_hotkey_enabled: true,
             command_bar_modifiers: "ctrl_alt".to_string(),
             command_bar_key: "SPACE".to_string(),
             screen_time_enabled: true,
             notes_enabled: true,
-            lumora_drop_enabled: true,
-            lumora_drop_pin: true,
+            show_speed_in_pill: true,
+            tray_dock_enabled: true,
+            quick_actions_enabled: true,
+            enabled_quick_tools: vec![
+                "taskmgr".to_string(),
+                "snip".to_string(),
+                "lock".to_string(),
+                "display".to_string(),
+            ],
+            pinned_tray_apps: vec![
+                "Discord".to_string(),
+                "WhatsApp".to_string(),
+                "OneDrive".to_string(),
+                "NVIDIA".to_string(),
+                "Security".to_string(),
+            ],
             auto_check_updates: true,
             skipped_update_version: String::new(),
             extra: BTreeMap::new(),
@@ -386,8 +380,10 @@ impl Settings {
             self.shape_style = ShapeStyle::Pill;
         }
         let default_mods = [
-            "overview", "shelf", "clipboard", "drop", "focus", "system", "weather",
+            "overview", "shelf", "clipboard", "focus", "system",
         ];
+        self.module_order.retain(|m| default_mods.contains(&m.as_str()));
+        self.disabled_modules.retain(|m| default_mods.contains(&m.as_str()));
         if self.module_order.is_empty() {
             self.module_order = default_mods.iter().map(|s| s.to_string()).collect();
         } else {
@@ -396,6 +392,9 @@ impl Settings {
                     self.module_order.push((*m).to_string());
                 }
             }
+        }
+        if self.mic_dot_hex.eq_ignore_ascii_case("#FF9500") {
+            self.mic_dot_hex = "#EF4444".to_string();
         }
         if self.display_name.trim().is_empty() {
             self.display_name = "Lumora".to_string();
@@ -452,7 +451,7 @@ impl Settings {
             secondary: RgbaColor::from_hex(&self.text_secondary_hex, fallback_sec),
             border: RgbaColor::from_hex(&self.contour_border_hex, fallback_border),
             accent: RgbaColor::from_hex(&self.custom_accent_hex, fallback_accent),
-            mic_dot: RgbaColor::from_hex(&self.mic_dot_hex, RgbaColor::new(1.0, 0.584, 0.0, 1.0)),
+            mic_dot: RgbaColor::from_hex(&self.mic_dot_hex, RgbaColor::new(0.937, 0.267, 0.267, 1.0)),
             cam_dot: RgbaColor::from_hex(&self.cam_dot_hex, RgbaColor::new(0.133, 0.773, 0.369, 1.0)),
         }
     }

@@ -1,7 +1,7 @@
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use lumora_core::{RgbaColor, Settings};
+use lumora_core::{RgbaColor, Settings, TrayAppSnapshot};
 
 pub const SPECTRUM_BANDS: usize = 24;
 pub const SPARKLINE_SAMPLES: usize = 24;
@@ -261,6 +261,8 @@ pub struct HardwareSnapshot {
     pub ram_total_gb: f32,
     pub net_down_kbps: f32,
     pub net_up_kbps: f32,
+    pub wifi_ssid: String,
+    pub wifi_signal: u8,
     pub cpu_history: Vec<f32>,
     pub ram_history: Vec<f32>,
 }
@@ -274,18 +276,12 @@ impl Default for HardwareSnapshot {
             ram_total_gb: 0.0,
             net_down_kbps: 0.0,
             net_up_kbps: 0.0,
+            wifi_ssid: String::new(),
+            wifi_signal: 0,
             cpu_history: vec![0.0; SPARKLINE_SAMPLES],
             ram_history: vec![0.0; SPARKLINE_SAMPLES],
         }
     }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct LanDropSnapshot {
-    pub running: bool,
-    pub url: String,
-    pub pin: String,
-    pub last_event: String,
 }
 
 #[derive(Debug, Clone)]
@@ -300,7 +296,7 @@ impl Default for CommandBarState {
         Self {
             active: false,
             query: String::new(),
-            output: "Type math (= 1450*0.18), unit (1080px to rem), or 25m focus".to_string(),
+            output: "Type math (= 1450*0.18), 25m focus, taskmgr, snip, or lock".to_string(),
         }
     }
 }
@@ -324,13 +320,15 @@ pub struct SharedState {
     pub dnd: DndSnapshot,
     pub privacy: PrivacySnapshot,
     pub hardware: HardwareSnapshot,
-    pub lan_drop: LanDropSnapshot,
+    pub tray_apps: Vec<TrayAppSnapshot>,
     pub command_bar: CommandBarState,
     pub active_shelf_stack: String,
-    pub clipboard_search: String,
-    pub converter_value: f64,
-    pub converter_mode: usize,
-    pub temp_fahrenheit: bool,
+    pub clipboard_include_pinned: bool,
+    pub show_overview_alerts: bool,
+    pub clip_scroll: usize,
+    pub shelf_scroll: usize,
+    pub focus_scroll: usize,
+    pub notif_scroll: usize,
     pub media_command_queue: Vec<MediaCommand>,
 }
 
@@ -363,13 +361,15 @@ impl Default for SharedState {
             dnd: DndSnapshot::default(),
             privacy: PrivacySnapshot::default(),
             hardware: HardwareSnapshot::default(),
-            lan_drop: LanDropSnapshot::default(),
+            tray_apps: Vec::new(),
             command_bar: CommandBarState::default(),
             active_shelf_stack: "Work".to_string(),
-            clipboard_search: String::new(),
-            converter_value: 144.0,
-            converter_mode: 0,
-            temp_fahrenheit: false,
+            clipboard_include_pinned: false,
+            show_overview_alerts: false,
+            clip_scroll: 0,
+            shelf_scroll: 0,
+            focus_scroll: 0,
+            notif_scroll: 0,
             media_command_queue: Vec::new(),
         }
     }
@@ -465,7 +465,7 @@ pub fn tick_timer(dt: f32) {
 pub fn evaluate_command(raw: &str) -> String {
     let s = raw.trim();
     if s.is_empty() {
-        return "Type math (= 1450*0.18), unit (1080px to rem), or 25m focus".to_string();
+        return "Type math (= 1450*0.18), 25m focus, taskmgr, snip, or lock".to_string();
     }
     if let Some(expr) = s.strip_prefix('=') {
         let e = expr.trim();
@@ -478,23 +478,23 @@ pub fn evaluate_command(raw: &str) -> String {
         return "Check math expression (+ - * /)".to_string();
     }
     let lower = s.to_ascii_lowercase();
-    if lower.ends_with("px to rem") || lower.ends_with("px->rem") {
-        let num: String = lower.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-        if let Ok(v) = num.parse::<f64>() {
-            return format!("{v} px = {:.3} rem", v / 16.0);
-        }
+    if lower == "taskmgr" || lower == "task manager" {
+        return "Press Enter to open Task Manager".to_string();
     }
-    if lower.ends_with("km to mi") || lower.ends_with("km->mi") {
-        let num: String = lower.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-        if let Ok(v) = num.parse::<f64>() {
-            return format!("{v} km = {:.2} mi", v * 0.621371);
-        }
+    if lower == "snip" || lower == "screenshot" {
+        return "Press Enter to open Screenshot Snip".to_string();
+    }
+    if lower == "lock" || lower == "lock pc" {
+        return "Press Enter to lock Windows".to_string();
+    }
+    if lower == "display" {
+        return "Press Enter to open Display Settings".to_string();
     }
     if lower.contains("focus") || lower == "25m" {
         return "Press Enter to start 25:00 Focus timer".to_string();
     }
     if lower.contains("clip") {
-        return "Press Enter to open Clipboard Vault".to_string();
+        return "Press Enter to open Clipboard".to_string();
     }
     format!("Ready: {s}")
 }

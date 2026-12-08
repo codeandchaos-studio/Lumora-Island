@@ -1,22 +1,26 @@
 #![windows_subsystem = "windows"]
 
 mod identity_ui;
+mod workspace_ui;
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use lumora_core::{
-    AVATARS, AccentMode, AnimationStyle, AvatarGroup, BackdropMaterial, ClockFormat,
-    ContourBorderMode, EdgeLightMode, OFFICIAL_WEBSITE_URL, PRODUCT_TAGLINE, PRODUCT_VERSION,
-    Position, ProgressStyle, RgbaColor, STUDIO_NAME, STUDIO_TAGLINE, Settings, ShapeStyle,
-    SpectrumStyle, THEME_PALETTES, ipc, storage, updater,
+    AVATARS, AccentMode, AnimationStyle, AvatarGroup, BackdropMaterial, CONTROL_MUTEX_NAME,
+    ClockFormat, ContourBorderMode, EdgeLightMode, LumoraUserData, NoteItem,
+    NotificationHistoryItem, OFFICIAL_WEBSITE_URL, PRODUCT_TAGLINE, PRODUCT_VERSION, Position,
+    ProgressStyle, RgbaColor, RuntimeTelemetry, STUDIO_NAME, STUDIO_TAGLINE, Settings, ShapeStyle,
+    ShelfItem, SpectrumStyle, THEME_PALETTES, ipc, storage, updater,
 };
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{Interface, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
     D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
@@ -54,20 +58,24 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetMessageW, GetSystemMetrics, GWLP_USERDATA, HTCAPTION, HTCLIENT, ICON_BIG,
-    ICON_SMALL, IDC_ARROW, IDC_HAND, LoadCursorW, LR_DEFAULTCOLOR, MSG, PostQuitMessage,
-    RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_SHOW, SWP_NOACTIVATE, SendMessageW,
-    SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_CHAR,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WM_PAINT, WM_SETICON, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
-    WS_POPUP,
+    FindWindowW, GetClientRect, GetMessageW, GetSystemMetrics, GWLP_USERDATA, HTCAPTION, HTCLIENT,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IsIconic, LoadCursorW, LR_DEFAULTCOLOR, MSG,
+    PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SWP_NOACTIVATE, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, WM_CHAR, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETICON, WM_SETCURSOR,
+    WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP,
 };
 
 const ICON_PNG: &[u8] = include_bytes!("../../../../assets/brand/lumora-icon-128.png");
@@ -78,18 +86,21 @@ const WIN_H: f32 = 680.0;
 const SIDE_W: f32 = 232.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NavTab {
+pub(crate) enum NavTab {
     Overview = 0,
-    Identity = 1,
-    Geometry = 2,
-    Themes = 3,
-    Motion = 4,
-    Modules = 5,
-    About = 6,
+    Workspace = 1,
+    Notifications = 2,
+    Tools = 3,
+    Identity = 4,
+    Geometry = 5,
+    Themes = 6,
+    Motion = 7,
+    Modules = 8,
+    About = 9,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Action {
+pub(crate) enum Action {
     Minimize,
     Close,
     SelectTab(NavTab),
@@ -117,6 +128,24 @@ enum Action {
     SetAvatarFilter(u8),
     SetRingColor(&'static str),
     FocusNameInput,
+    FocusTaskInput,
+    AddTask,
+    ToggleTask(u64),
+    DeleteTask(u64),
+    ToggleClearPinned,
+    ClearControlClipboard,
+    PinControlClip(u64),
+    CopyControlClip(u64),
+    AddControlShelfFile,
+    OpenShelfFolder,
+    OpenControlShelfItem(usize),
+    RemoveControlShelfItem(usize),
+    SendTestNotification,
+    DismissControlNotif(u64),
+    ClearControlNotifs,
+    ToggleQuickTool(usize),
+    LaunchQuickTool(u8),
+    TogglePinnedTrayApp(usize),
     MoveModule(usize, i32),
     ToggleModuleEnabled(usize),
     ClearSavedItems,
@@ -127,47 +156,52 @@ enum Action {
     Slider(&'static str, f32, f32),
 }
 
-struct HitBox {
-    rect: D2D_RECT_F,
-    action: Action,
+pub(crate) struct HitBox {
+    pub(crate) rect: D2D_RECT_F,
+    pub(crate) action: Action,
 }
 
-struct ControlState {
-    tab: NavTab,
-    scroll_y: f32,
-    max_scroll: f32,
-    settings: Settings,
-    overlay_online: bool,
-    portable: bool,
-    avatar_filter: u8,
-    editing_name: bool,
-    update_status: String,
-    pending_update: Option<updater::ReleaseUpdateInfo>,
-    saved_counts: (usize, usize, usize),
-    last_data_mtime: Option<SystemTime>,
-    hovered_idx: Option<usize>,
-    dragging_slider: Option<(D2D_RECT_F, &'static str, f32, f32)>,
-    hits: Vec<HitBox>,
+pub(crate) struct ControlState {
+    pub(crate) tab: NavTab,
+    pub(crate) scroll_y: f32,
+    pub(crate) max_scroll: f32,
+    pub(crate) settings: Settings,
+    pub(crate) user_data: LumoraUserData,
+    pub(crate) runtime: RuntimeTelemetry,
+    pub(crate) overlay_online: bool,
+    pub(crate) portable: bool,
+    pub(crate) avatar_filter: u8,
+    pub(crate) editing_name: bool,
+    pub(crate) editing_task: bool,
+    pub(crate) task_draft: String,
+    pub(crate) clear_include_pinned: bool,
+    pub(crate) update_status: String,
+    pub(crate) pending_update: Option<updater::ReleaseUpdateInfo>,
+    pub(crate) saved_counts: (usize, usize, usize),
+    pub(crate) last_data_mtime: Option<SystemTime>,
+    pub(crate) hovered_idx: Option<usize>,
+    pub(crate) dragging_slider: Option<(D2D_RECT_F, &'static str, f32, f32)>,
+    pub(crate) hits: Vec<HitBox>,
 }
 
-struct ControlUi {
-    d2d: ID2D1Factory,
-    dwrite: IDWriteFactory,
-    rt: ID2D1RenderTarget,
-    dc_rt: ID2D1DCRenderTarget,
-    mem_dc: HDC,
-    dib: HBITMAP,
-    dib_w: i32,
-    dib_h: i32,
-    _round_stroke: Option<ID2D1StrokeStyle>,
-    icon_bmp: Option<ID2D1Bitmap>,
-    banner_bmp: Option<ID2D1Bitmap>,
-    avatar_bmps: Vec<(String, ID2D1Bitmap)>,
-    custom_avatar_bmp: Option<ID2D1Bitmap>,
-    dpi_scale: f32,
+pub(crate) struct ControlUi {
+    pub(crate) d2d: ID2D1Factory,
+    pub(crate) dwrite: IDWriteFactory,
+    pub(crate) rt: ID2D1RenderTarget,
+    pub(crate) dc_rt: ID2D1DCRenderTarget,
+    pub(crate) mem_dc: HDC,
+    pub(crate) dib: HBITMAP,
+    pub(crate) dib_w: i32,
+    pub(crate) dib_h: i32,
+    pub(crate) _round_stroke: Option<ID2D1StrokeStyle>,
+    pub(crate) icon_bmp: Option<ID2D1Bitmap>,
+    pub(crate) banner_bmp: Option<ID2D1Bitmap>,
+    pub(crate) avatar_bmps: Vec<(String, ID2D1Bitmap)>,
+    pub(crate) custom_avatar_bmp: Option<ID2D1Bitmap>,
+    pub(crate) dpi_scale: f32,
 }
 
-fn c(hex: u32, a: f32) -> D2D1_COLOR_F {
+pub(crate) fn c(hex: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: ((hex >> 16) & 0xFF) as f32 / 255.0,
         g: ((hex >> 8) & 0xFF) as f32 / 255.0,
@@ -187,6 +221,53 @@ fn rgba_to_d2d(col: RgbaColor, alpha_mul: f32) -> D2D1_COLOR_F {
 
 fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
+}
+
+fn copy_text_to_clipboard(text: &str) {
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        let w = wide(text);
+        let bytes_len = w.len() * std::mem::size_of::<u16>();
+        if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes_len) {
+            let ptr = GlobalLock(hmem);
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(w.as_ptr() as *const u8, ptr as *mut u8, bytes_len);
+                let _ = GlobalUnlock(hmem);
+                let _ = SetClipboardData(13, windows::Win32::Foundation::HANDLE(hmem.0));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+fn run_quick_tool_ctrl(cmd: u8) {
+    match cmd {
+        0 => {
+            let _ = std::process::Command::new("taskmgr.exe").spawn();
+        }
+        1 => {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg("ms-screenclip:")
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        2 => {
+            let _ = std::process::Command::new("rundll32.exe")
+                .args(["user32.dll,LockWorkStation"])
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        3 => {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg("ms-settings:display")
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        _ => {}
+    }
 }
 
 fn decode_png(rt: &ID2D1RenderTarget, bytes: &[u8]) -> Option<ID2D1Bitmap> {
@@ -371,7 +452,7 @@ impl ControlUi {
         }
     }
 
-    fn draw_text(
+    pub(crate) fn draw_text(
         &self,
         family: &str,
         txt: &str,
@@ -427,7 +508,7 @@ impl ControlUi {
         }
     }
 
-    unsafe fn draw_card(&self, rect: D2D_RECT_F, title: &str) {
+    pub(crate) unsafe fn draw_card(&self, rect: D2D_RECT_F, title: &str) {
         if let (Ok(bg), Ok(bd)) = (
             self.rt.CreateSolidColorBrush(&c(0x101726, 0.92), None),
             self.rt.CreateSolidColorBrush(&c(0x94A3B8, 0.14), None),
@@ -454,7 +535,7 @@ impl ControlUi {
         }
     }
 
-    unsafe fn draw_btn(&self, rect: D2D_RECT_F, label: &str, primary: bool, hovered: bool) {
+    pub(crate) unsafe fn draw_btn(&self, rect: D2D_RECT_F, label: &str, primary: bool, hovered: bool) {
         let rr = D2D1_ROUNDED_RECT { rect, radiusX: 9.0, radiusY: 9.0 };
         let (bg, bd) = if primary {
             (if hovered { 0x2563EB } else { 0x1D63FF }, 0x22D3EE)
@@ -471,7 +552,7 @@ impl ControlUi {
         self.draw_text("Segoe UI Variable Text", label, rect, 12.0, 1, 1, c(0xF1F5F9, 1.0));
     }
 
-    unsafe fn draw_toggle(
+    pub(crate) unsafe fn draw_toggle(
         &self,
         hits: &mut Vec<HitBox>,
         x: f32,
@@ -799,6 +880,9 @@ impl ControlUi {
 
             let tabs = [
                 (NavTab::Overview, "Overview"),
+                (NavTab::Workspace, "Workspace Hub"),
+                (NavTab::Notifications, "Notifications"),
+                (NavTab::Tools, "Tray & Tools"),
                 (NavTab::Identity, "Identity & Avatar"),
                 (NavTab::Geometry, "Position & Shape"),
                 (NavTab::Themes, "Themes & Material"),
@@ -807,7 +891,7 @@ impl ControlUi {
                 (NavTab::About, "About"),
             ];
             for (idx, (t, lbl)) in tabs.iter().enumerate() {
-                let y = 94.0 + (idx as f32) * 42.0;
+                let y = 90.0 + (idx as f32) * 39.0;
                 let rc = D2D_RECT_F { left: 14.0, top: y, right: SIDE_W - 14.0, bottom: y + 36.0 };
                 let active = st.tab == *t;
                 st.hits.push(HitBox { rect: rc, action: Action::SelectTab(*t) });
@@ -882,6 +966,9 @@ impl ControlUi {
             // Topbar
             let (page_title, page_desc) = match st.tab {
                 NavTab::Overview => ("LUMORA ISLAND", PRODUCT_TAGLINE),
+                NavTab::Workspace => ("Workspace Hub", "Manage Focus tasks, Clipboard history, and File Shelf synced live with the notch"),
+                NavTab::Notifications => ("Notifications", "Built-in notch alerts and saved notification history"),
+                NavTab::Tools => ("Tray & Quick Tools", "Hidden background tray mirror and one-click Windows utilities"),
                 NavTab::Identity => ("Identity & Avatar", "Display name, companion faces, custom portrait, and halo ring"),
                 NavTab::Geometry => ("Position & Shape", "Screen anchor, target monitor, offsets, and silhouette"),
                 NavTab::Themes => ("Themes & Material", "Lumora palettes, edge lighting, opacity, bloom, and backdrop"),
@@ -946,6 +1033,38 @@ impl ControlUi {
                     st.hits.push(HitBox { rect: d_btn, action: Action::ResetDefaults });
                     self.draw_btn(d_btn, "Reset Factory Defaults", false, h2);
                     y += 212.0;
+
+                    let live_card = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 104.0 };
+                    self.draw_card(live_card, "Live Hardware, Network & System Shortcuts");
+                    let mic_lbl = if st.runtime.mic_active { "Mic: ACTIVE (Red Dot)" } else { "Mic: Idle" };
+                    let cam_lbl = if st.runtime.cam_active { "Camera: ACTIVE (Green Dot)" } else { "Camera: Idle" };
+                    let spd = if st.runtime.down_bps >= 1_048_576 {
+                        format!("{:.1} MB/s", st.runtime.down_bps as f64 / 1_048_576.0)
+                    } else {
+                        format!("{:.0} KB/s", st.runtime.down_bps as f64 / 1024.0)
+                    };
+                    let wifi_lbl = if st.runtime.wifi_ssid.is_empty() {
+                        format!("Down: {spd}")
+                    } else {
+                        format!("Wi-Fi: {}  |  Down: {spd}", st.runtime.wifi_ssid)
+                    };
+                    self.draw_text("Segoe UI Variable Text", &format!("{mic_lbl}    ·    {cam_lbl}"), D2D_RECT_F { left: cx + 18.0, top: y + 40.0, right: cx + cw - 200.0, bottom: y + 62.0 }, 12.0, 1, 0, c(0xE2E8F0, 1.0));
+                    self.draw_text("Segoe UI Variable Text", &wifi_lbl, D2D_RECT_F { left: cx + 18.0, top: y + 66.0, right: cx + cw - 200.0, bottom: y + 90.0 }, 12.0, 0, 0, c(0x7DD3FC, 1.0));
+
+                    let tm_btn = D2D_RECT_F { left: cx + cw - 190.0, top: y + 48.0, right: cx + cw - 18.0, bottom: y + 84.0 };
+                    let h_tm = st.hovered_idx == Some(st.hits.len());
+                    st.hits.push(HitBox { rect: tm_btn, action: Action::LaunchQuickTool(0) });
+                    self.draw_btn(tm_btn, "Open Task Manager", true, h_tm);
+                    y += 120.0;
+                }
+                NavTab::Workspace => {
+                    y = crate::workspace_ui::draw_workspace_tab(self, st, cx, y, cw);
+                }
+                NavTab::Notifications => {
+                    y = crate::workspace_ui::draw_notifications_tab(self, st, cx, y, cw);
+                }
+                NavTab::Tools => {
+                    y = crate::workspace_ui::draw_tools_tab(self, st, cx, y, cw);
                 }
                 NavTab::Identity => {
                     self.draw_preview_stage(cx, y, cw, s);
@@ -1207,7 +1326,7 @@ impl ControlUi {
                     y += 246.0;
                 }
                 NavTab::Modules => {
-                    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 716.0 };
+                    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 672.0 };
                     self.draw_card(c1, "Active Windows Modules & Automation");
                     let mods: &[(&str, &str, bool, &'static str)] = &[
                         ("Media Player & Source Dock", "SMTC controls, artwork, and session switching", s.media, "media"),
@@ -1215,21 +1334,21 @@ impl ControlUi {
                         ("Volume & Mute HUD", "Live volume bar on hardware or shortcut changes", s.volume, "volume"),
                         ("Battery & Charging Alerts", "AC plug events and low-battery warnings", s.battery, "battery"),
                         ("Bluetooth Connection HUD", "Show paired device connection changes", s.bluetooth_indicator, "bluetooth_indicator"),
-                        ("Windows Notifications", "Mirror incoming Windows toast alerts", s.notifications, "notifications"),
+                        ("Windows Notifications", "Mirror incoming Windows toast alerts inside notch", s.notifications, "notifications"),
                         ("Respect Do Not Disturb", "Suppress notification banners during Focus Assist", s.notification_respect_dnd, "notification_respect_dnd"),
-                        ("Clipboard Vault", "Record and search copied text, links, and images", s.clipboard, "clipboard"),
+                        ("Clipboard Vault", "Record copied text, links, and images safely", s.clipboard, "clipboard"),
                         ("Drag-to-Top Auto-Wake", "Open File Shelf when dragging a file to the top edge", s.drag_to_wake_shelf, "drag_to_wake_shelf"),
                         ("Screen-Share Privacy Shield", "Exclude private popups during screen capture", s.privacy_shield, "privacy_shield"),
                         ("Auto-Slim in Games", "Switch to thin Line shape during fullscreen games", s.auto_profile_games, "auto_profile_games"),
-                        ("Lumora Drop Wi-Fi PIN", "Require a 4-digit PIN for phone transfers", s.lumora_drop_pin, "lumora_drop_pin"),
-                        ("Hardware Telemetry & Screen Time", "Track CPU, RAM, Network, and app time", s.hardware_monitor, "hardware_monitor"),
-                        ("Mic & Camera Privacy Dots", "Indicate active microphone and webcam access", s.privacy_dots, "privacy_dots"),
+                        ("Hardware Telemetry & Screen Time", "Track CPU, RAM, Wi-Fi speed, and app time", s.hardware_monitor, "hardware_monitor"),
+                        ("Show Download Speed on Resting Pill", "Display live download speed next to the clock", s.show_speed_in_pill, "show_speed_in_pill"),
+                        ("Mic & Camera Privacy Dots", "Bold Red Mic and Green Camera indicators when in use", s.privacy_dots, "privacy_dots"),
                         ("Check for Updates Automatically", "Notify in-app when a new release is published", s.auto_check_updates, "auto_check_updates"),
                     ];
                     for (i, (t, h, v, k)) in mods.iter().enumerate() {
-                        self.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0 + (i as f32) * 44.0, cw - 36.0, t, h, *v, k);
+                        self.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0 + (i as f32) * 41.5, cw - 36.0, t, h, *v, k);
                     }
-                    y += 732.0;
+                    y += 688.0;
 
                     let mod_count = s.module_order.len();
                     let order_h = 58.0 + (mod_count as f32) * 38.0;
@@ -1241,10 +1360,8 @@ impl ControlUi {
                             "overview" => "Overview",
                             "shelf" => "File Shelf",
                             "clipboard" => "Clipboard",
-                            "drop" => "Lumora Drop",
-                            "focus" => "Focus & Notes",
-                            "system" => "System & Screen Time",
-                            "weather" => "Weather & Units",
+                            "focus" => "Focus & Checklist",
+                            "system" => "System & Speed",
                             _ => mod_id.as_str(),
                         };
                         let enabled = !s.disabled_modules.iter().any(|d| d == mod_id);
@@ -1439,6 +1556,7 @@ fn apply_action(
             st.tab = t;
             st.scroll_y = 0.0;
             st.editing_name = false;
+            st.editing_task = false;
         }
         Action::ToggleNotchVisibility => ipc::signal_toggle_visibility(),
         Action::RestartOverlay => {
@@ -1495,7 +1613,9 @@ fn apply_action(
                 "drag_to_wake_shelf" => st.settings.drag_to_wake_shelf = !st.settings.drag_to_wake_shelf,
                 "privacy_shield" => st.settings.privacy_shield = !st.settings.privacy_shield,
                 "auto_profile_games" => st.settings.auto_profile_games = !st.settings.auto_profile_games,
-                "lumora_drop_pin" => st.settings.lumora_drop_pin = !st.settings.lumora_drop_pin,
+                "show_speed_in_pill" => st.settings.show_speed_in_pill = !st.settings.show_speed_in_pill,
+                "tray_dock_enabled" => st.settings.tray_dock_enabled = !st.settings.tray_dock_enabled,
+                "quick_actions_enabled" => st.settings.quick_actions_enabled = !st.settings.quick_actions_enabled,
                 "auto_check_updates" => st.settings.auto_check_updates = !st.settings.auto_check_updates,
                 _ => {}
             }
@@ -1589,6 +1709,169 @@ fn apply_action(
         }
         Action::FocusNameInput => {
             st.editing_name = !st.editing_name;
+            st.editing_task = false;
+        }
+        Action::FocusTaskInput => {
+            st.editing_task = true;
+            st.editing_name = false;
+        }
+        Action::AddTask => {
+            let txt = st.task_draft.trim().to_string();
+            if !txt.is_empty() {
+                let now_u = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                let mut d = storage::load_user_data();
+                d.notes.insert(
+                    0,
+                    NoteItem {
+                        id: now_u.saturating_mul(1000).saturating_add(d.notes.len() as u64 % 999),
+                        text: txt,
+                        done: false,
+                        created_unix: now_u,
+                    },
+                );
+                let _ = storage::save_user_data(&d);
+                st.user_data = d;
+                st.task_draft.clear();
+                st.editing_task = false;
+            }
+        }
+        Action::ToggleTask(id) => {
+            let mut d = storage::load_user_data();
+            if let Some(n) = d.notes.iter_mut().find(|x| x.id == id) {
+                n.done = !n.done;
+            }
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::DeleteTask(id) => {
+            let mut d = storage::load_user_data();
+            d.notes.retain(|n| n.id != id);
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::ToggleClearPinned => {
+            st.clear_include_pinned = !st.clear_include_pinned;
+        }
+        Action::ClearControlClipboard => {
+            let _ = storage::clear_clipboard(st.clear_include_pinned);
+            st.user_data = storage::load_user_data();
+        }
+        Action::PinControlClip(id) => {
+            let mut d = storage::load_user_data();
+            if let Some(c) = d.clipboard_items.iter_mut().find(|x| x.id == id) {
+                c.pinned = !c.pinned;
+            }
+            d.clipboard_items.sort_by_key(|c| !c.pinned);
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::CopyControlClip(id) => {
+            if let Some(c) = st.user_data.clipboard_items.iter().find(|x| x.id == id) {
+                copy_text_to_clipboard(&c.text);
+            }
+        }
+        Action::AddControlShelfFile => {
+            if let Some(src) = identity_ui::pick_any_file() {
+                if let Some(name) = src.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) {
+                    let shelf_dir = storage::shelf_dir();
+                    let _ = std::fs::create_dir_all(&shelf_dir);
+                    let dst = shelf_dir.join(&name);
+                    if src != dst {
+                        let _ = std::fs::copy(&src, &dst);
+                    }
+                    let size_bytes = std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+                    let now_u = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                    let mut d = storage::load_user_data();
+                    d.shelf_items.retain(|it| it.path != dst.to_string_lossy());
+                    d.shelf_items.insert(
+                        0,
+                        ShelfItem {
+                            name,
+                            path: dst.to_string_lossy().to_string(),
+                            size_bytes,
+                            stack: "Work".to_string(),
+                            added_unix: now_u,
+                        },
+                    );
+                    let _ = storage::save_user_data(&d);
+                    st.user_data = d;
+                }
+            }
+        }
+        Action::OpenShelfFolder => {
+            let dir = storage::shelf_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            identity_ui::open_folder_or_url(&dir.to_string_lossy());
+        }
+        Action::OpenControlShelfItem(idx) => {
+            if let Some(item) = st.user_data.shelf_items.get(idx) {
+                identity_ui::open_folder_or_url(&item.path);
+            }
+        }
+        Action::RemoveControlShelfItem(idx) => {
+            let mut d = storage::load_user_data();
+            if idx < d.shelf_items.len() {
+                d.shelf_items.remove(idx);
+                let _ = storage::save_user_data(&d);
+                st.user_data = d;
+            }
+        }
+        Action::SendTestNotification => {
+            let now_u = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            let item = NotificationHistoryItem {
+                id: now_u.saturating_mul(1000).saturating_add(1),
+                app_name: "Lumora Island".to_string(),
+                title: "Test Notification".to_string(),
+                body: "Notifications mirror cleanly inside the notch.".to_string(),
+                time_label: "Now".to_string(),
+                timestamp_unix: now_u,
+            };
+            let _ = storage::add_notification(item);
+            st.user_data = storage::load_user_data();
+        }
+        Action::DismissControlNotif(id) => {
+            let _ = storage::dismiss_notification(id);
+            st.user_data = storage::load_user_data();
+        }
+        Action::ClearControlNotifs => {
+            let _ = storage::clear_notifications();
+            st.user_data = storage::load_user_data();
+        }
+        Action::ToggleQuickTool(idx) => {
+            let ids = ["taskmgr", "snip", "lock", "display"];
+            if let Some(&id) = ids.get(idx) {
+                if let Some(pos) = st.settings.enabled_quick_tools.iter().position(|x| x == id) {
+                    st.settings.enabled_quick_tools.remove(pos);
+                } else {
+                    st.settings.enabled_quick_tools.push(id.to_string());
+                }
+                save = true;
+            }
+        }
+        Action::LaunchQuickTool(cmd) => {
+            run_quick_tool_ctrl(cmd);
+        }
+        Action::TogglePinnedTrayApp(idx) => {
+            let mut names: Vec<String> = st.runtime.tray_apps.iter().map(|a| a.name.clone()).collect();
+            if names.is_empty() {
+                names = ["Discord", "WhatsApp", "NVIDIA", "OneDrive", "Security"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
+            }
+            if let Some(name) = names.get(idx) {
+                if let Some(pos) = st
+                    .settings
+                    .pinned_tray_apps
+                    .iter()
+                    .position(|p| name.to_ascii_lowercase().contains(&p.to_ascii_lowercase()))
+                {
+                    st.settings.pinned_tray_apps.remove(pos);
+                } else {
+                    st.settings.pinned_tray_apps.push(name.clone());
+                }
+                save = true;
+            }
         }
         Action::MoveModule(idx, dir) => {
             let target = idx as i32 + dir;
@@ -1775,6 +2058,15 @@ unsafe extern "system" fn control_wnd_proc(
                     let _ = storage::save_settings(&st.settings);
                 }
                 let _ = InvalidateRect(hwnd, None, false);
+            } else if st.editing_task {
+                if vk == VK_ESCAPE.0 {
+                    st.editing_task = false;
+                } else if vk == VK_RETURN.0 {
+                    apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::AddTask, 0.0, D2D_RECT_F::default());
+                } else if vk == VK_BACK.0 {
+                    st.task_draft.pop();
+                }
+                let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
         }
@@ -1786,6 +2078,13 @@ unsafe extern "system" fn control_wnd_proc(
                     if !c.is_control() && st.settings.display_name.len() < 26 {
                         st.settings.display_name.push(c);
                         let _ = storage::save_settings(&st.settings);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
+            } else if st.editing_task {
+                if let Some(c) = ch {
+                    if !c.is_control() && st.task_draft.len() < 64 {
+                        st.task_draft.push(c);
                         let _ = InvalidateRect(hwnd, None, false);
                     }
                 }
@@ -1827,8 +2126,9 @@ unsafe extern "system" fn control_wnd_proc(
             {
                 apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, act, x, rc);
                 let _ = InvalidateRect(hwnd, None, false);
-            } else if st.editing_name {
+            } else if st.editing_name || st.editing_task {
                 st.editing_name = false;
+                st.editing_task = false;
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -1851,11 +2151,13 @@ unsafe extern "system" fn control_wnd_proc(
             if cur_mtime != st.last_data_mtime {
                 st.last_data_mtime = cur_mtime;
                 let d = storage::load_user_data();
-                let counts = (d.clipboard_items.len(), d.shelf_items.len(), d.notes.len());
-                if st.saved_counts != counts {
-                    st.saved_counts = counts;
-                    changed = true;
-                }
+                st.saved_counts = (d.clipboard_items.len(), d.shelf_items.len(), d.notes.len());
+                st.user_data = d;
+                changed = true;
+            }
+            if st.tab == NavTab::Overview || st.tab == NavTab::Tools {
+                st.runtime = storage::load_runtime_telemetry();
+                changed = true;
             }
             if changed {
                 let _ = InvalidateRect(hwnd, None, false);
@@ -1879,6 +2181,31 @@ fn main() {
     if std::env::args().any(|a| a == "--overlay") {
         lumora_overlay::run_overlay_blocking();
         return;
+    }
+
+    unsafe {
+        let mutex_wide = wide(CONTROL_MUTEX_NAME);
+        let mutex = windows::Win32::System::Threading::CreateMutexW(
+            None,
+            false,
+            PCWSTR(mutex_wide.as_ptr()),
+        )
+        .ok();
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let cls = wide("LumoraIslandControlWindow");
+            if let Ok(existing) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
+                if !existing.0.is_null() {
+                    if IsIconic(existing).as_bool() {
+                        let _ = ShowWindow(existing, SW_RESTORE);
+                    } else {
+                        let _ = ShowWindow(existing, SW_SHOW);
+                    }
+                    let _ = SetForegroundWindow(existing);
+                }
+            }
+            return;
+        }
+        let _keep_ctrl_mutex = mutex;
     }
 
     if !ipc::is_overlay_running() {
@@ -1965,22 +2292,28 @@ fn main() {
         );
 
         let user_data = storage::load_user_data();
+        let runtime = storage::load_runtime_telemetry();
         let state = Arc::new(Mutex::new(ControlState {
             tab: NavTab::Overview,
             scroll_y: 0.0,
             max_scroll: 0.0,
             settings: user_data.settings.clone(),
-            overlay_online: ipc::is_overlay_running(),
-            portable: storage::is_portable_mode(),
-            avatar_filter: 0,
-            editing_name: false,
-            update_status: String::new(),
-            pending_update: None,
             saved_counts: (
                 user_data.clipboard_items.len(),
                 user_data.shelf_items.len(),
                 user_data.notes.len(),
             ),
+            user_data,
+            runtime,
+            overlay_online: ipc::is_overlay_running(),
+            portable: storage::is_portable_mode(),
+            avatar_filter: 0,
+            editing_name: false,
+            editing_task: false,
+            task_draft: String::new(),
+            clear_include_pinned: false,
+            update_status: String::new(),
+            pending_update: None,
             last_data_mtime: std::fs::metadata(storage::data_path()).and_then(|m| m.modified()).ok(),
             hovered_idx: None,
             dragging_slider: None,

@@ -6,7 +6,9 @@ use crate::brand::{
     APP_DATA_DIR_NAME, AVATARS_DIR_NAME, DATA_BACKUP_FILE_NAME, DATA_FILE_NAME,
     PORTABLE_MARKER_NAME, SETTINGS_FILE_NAME, SHELF_DIR_NAME, STARTUP_REG_VALUE,
 };
-use crate::data::LumoraUserData;
+use crate::data::{
+    LumoraUserData, NotificationHistoryItem, RuntimeTelemetry,
+};
 use crate::ipc;
 use crate::settings::Settings;
 
@@ -199,6 +201,53 @@ pub fn selective_clear(
         data.screen_time.total_seconds.clear();
     }
     save_user_data(&data)
+}
+
+pub fn clear_clipboard(include_pinned: bool) -> Result<(), String> {
+    let mut data = load_user_data();
+    if include_pinned {
+        data.clipboard_items.clear();
+    } else {
+        data.clipboard_items.retain(|c| c.pinned);
+    }
+    save_user_data(&data)
+}
+
+pub fn add_notification(item: NotificationHistoryItem) -> Result<(), String> {
+    let mut data = load_user_data();
+    data.notifications.insert(0, item);
+    save_user_data(&data)
+}
+
+pub fn dismiss_notification(id: u64) -> Result<(), String> {
+    let mut data = load_user_data();
+    data.notifications.retain(|n| n.id != id);
+    save_user_data(&data)
+}
+
+pub fn clear_notifications() -> Result<(), String> {
+    let mut data = load_user_data();
+    data.notifications.clear();
+    save_user_data(&data)
+}
+
+pub fn save_runtime_telemetry(rt: &RuntimeTelemetry) {
+    let dir = settings_dir();
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join("lumora_runtime.json");
+    if let Ok(json) = serde_json::to_string(rt) {
+        let _ = fs::write(path, json);
+    }
+}
+
+pub fn load_runtime_telemetry() -> RuntimeTelemetry {
+    let path = settings_dir().join("lumora_runtime.json");
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(parsed) = serde_json::from_str::<RuntimeTelemetry>(&raw) {
+            return parsed;
+        }
+    }
+    RuntimeTelemetry::default()
 }
 
 #[cfg(windows)]

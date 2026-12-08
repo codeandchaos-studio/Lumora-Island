@@ -4,11 +4,7 @@ pub mod state;
 #[cfg(windows)]
 mod backdrop;
 #[cfg(windows)]
-pub mod lan_drop;
-#[cfg(windows)]
 mod monitor;
-#[cfg(windows)]
-pub mod qr;
 #[cfg(windows)]
 mod renderer;
 #[cfg(windows)]

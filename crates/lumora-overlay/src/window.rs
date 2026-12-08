@@ -1,7 +1,8 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use lumora_core::{
@@ -9,14 +10,17 @@ use lumora_core::{
     Settings, ShapeStyle, TOGGLE_VISIBILITY_EVENT_NAME, ipc, storage,
 };
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{BOOL, CloseHandle, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, WaitForSingleObject,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -26,10 +30,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDC_ARROW, IDC_HAND, LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage,
-    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetCursorPos,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsIconic,
+    IsWindowVisible, LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW,
+    SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
     TranslateMessage, WINDOW_DISPLAY_AFFINITY, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_COMMAND,
     WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
     WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -39,7 +44,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 use crate::backdrop::DwmBackdrop;
-use crate::lan_drop;
 use crate::monitor;
 use crate::physics::{SpringValue, spring_params};
 use crate::renderer::{HitAction, HitTarget, IslandRenderer, RENDER_PAD_X, RENDER_PAD_Y};
@@ -72,6 +76,8 @@ static LAST_PILL_ORIGIN: Mutex<(i32, i32, f32, f32)> = Mutex::new((0, 0, 200.0, 
 static HIT_TARGETS_CACHE: Mutex<(Vec<HitTarget>, Option<D2D_RECT_F>)> =
     Mutex::new((Vec::new(), None));
 static HOVERED_BTN: Mutex<Option<usize>> = Mutex::new(None);
+static HOVERED_ANY: AtomicBool = AtomicBool::new(false);
+static LAST_NOTIF_ID: AtomicU64 = AtomicU64::new(0);
 static LIVE_SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 static LIVE_USER_DATA: Mutex<Option<LumoraUserData>> = Mutex::new(None);
 
@@ -81,6 +87,7 @@ fn current_user_data() -> LumoraUserData {
         d.clone()
     } else {
         let loaded = storage::load_user_data();
+        LAST_NOTIF_ID.store(loaded.notifications.first().map(|n| n.id).unwrap_or(0), Ordering::Relaxed);
         *guard = Some(loaded.clone());
         loaded
     }
@@ -100,9 +107,120 @@ fn current_settings() -> Settings {
 fn reload_settings_now(hwnd: HWND) {
     let data = storage::load_user_data();
     let s = data.settings.clone();
+    if let Some(top) = data.notifications.first() {
+        let prev = LAST_NOTIF_ID.swap(top.id, Ordering::Relaxed);
+        if top.id != prev && prev != 0 && s.notifications {
+            let mut st = GLOBAL_STATE.lock().unwrap();
+            st.notification.app_name = top.app_name.clone();
+            st.notification.title = top.title.clone();
+            st.notification.body = top.body.clone();
+            st.notification.until = Some(Instant::now() + Duration::from_millis(4200));
+        }
+    }
     *LIVE_USER_DATA.lock().unwrap() = Some(data);
     *LIVE_SETTINGS.lock().unwrap() = Some(s.clone());
     apply_hotkey(hwnd, &s);
+}
+
+fn collapse_overlay_now() {
+    HOVERED.store(false, Ordering::Relaxed);
+    CLICK_EXPANDED.store(false, Ordering::Relaxed);
+    DRAG_WOKEN.store(false, Ordering::Relaxed);
+    *HOVERED_BTN.lock().unwrap() = None;
+    HOVERED_ANY.store(false, Ordering::Relaxed);
+    let mut st = GLOBAL_STATE.lock().unwrap();
+    st.show_overview_alerts = false;
+    st.command_bar.active = false;
+}
+
+fn run_quick_tool(cmd: u8) {
+    match cmd {
+        0 => {
+            let _ = std::process::Command::new("taskmgr.exe").spawn();
+        }
+        1 => {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg("ms-screenclip:")
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        2 => {
+            let _ = std::process::Command::new("rundll32.exe")
+                .args(["user32.dll,LockWorkStation"])
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        3 => {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg("ms-settings:display")
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        4 => {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg("ms-settings:network-wifi")
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        _ => {}
+    }
+}
+
+fn activate_tray_app(exe_path: &str) {
+    let target_lower = exe_path.to_ascii_lowercase();
+    struct SearchCtx {
+        target: String,
+        found: HWND,
+    }
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let ctx = &mut *(lparam.0 as *mut SearchCtx);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return BOOL(1);
+        }
+        if let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let mut buf = [0u16; 520];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                proc_h,
+                PROCESS_NAME_WIN32,
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(proc_h);
+            if ok && len > 0 {
+                let p = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+                if p == ctx.target {
+                    ctx.found = hwnd;
+                    return BOOL(0);
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut ctx = SearchCtx {
+        target: target_lower,
+        found: HWND::default(),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut SearchCtx as isize));
+        if !ctx.found.0.is_null() {
+            if IsIconic(ctx.found).as_bool() {
+                let _ = ShowWindow(ctx.found, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(ctx.found);
+            return;
+        }
+    }
+    if !exe_path.trim().is_empty() {
+        let _ = std::process::Command::new(exe_path).spawn();
+    }
 }
 
 fn copy_text_to_clipboard(text: &str) {
@@ -228,6 +346,30 @@ unsafe extern "system" fn overlay_wnd_proc(
                         start_timer(1500, "25m Focus");
                         CLICK_EXPANDED.store(false, Ordering::Relaxed);
                         return LRESULT(0);
+                    } else if q == "taskmgr" || q == "task manager" {
+                        st.command_bar.active = false;
+                        drop(st);
+                        run_quick_tool(0);
+                        collapse_overlay_now();
+                        return LRESULT(0);
+                    } else if q == "snip" || q == "screenshot" {
+                        st.command_bar.active = false;
+                        drop(st);
+                        run_quick_tool(1);
+                        collapse_overlay_now();
+                        return LRESULT(0);
+                    } else if q == "lock" || q == "lock pc" {
+                        st.command_bar.active = false;
+                        drop(st);
+                        run_quick_tool(2);
+                        collapse_overlay_now();
+                        return LRESULT(0);
+                    } else if q == "display" {
+                        st.command_bar.active = false;
+                        drop(st);
+                        run_quick_tool(3);
+                        collapse_overlay_now();
+                        return LRESULT(0);
                     }
                 }
             }
@@ -272,8 +414,10 @@ unsafe extern "system" fn overlay_wnd_proc(
             let (cx, cy) = to_content_pt(lparam);
             let cache = HIT_TARGETS_CACHE.lock().unwrap();
             let mut found_btn = None;
+            let mut any_hit = false;
             for (i, t) in cache.0.iter().enumerate() {
                 if cx >= t.rect.left && cx <= t.rect.right && cy >= t.rect.top && cy <= t.rect.bottom {
+                    any_hit = true;
                     if matches!(
                         t.action,
                         HitAction::MediaPrev | HitAction::MediaTogglePlay | HitAction::MediaNext
@@ -283,16 +427,18 @@ unsafe extern "system" fn overlay_wnd_proc(
                     break;
                 }
             }
+            HOVERED_ANY.store(any_hit, Ordering::Relaxed);
             *HOVERED_BTN.lock().unwrap() = found_btn;
             LRESULT(0)
         }
         WM_MOUSELEAVE_MSG => {
             HOVERED.store(false, Ordering::Relaxed);
+            HOVERED_ANY.store(false, Ordering::Relaxed);
             *HOVERED_BTN.lock().unwrap() = None;
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            let hover_btn = HOVERED_BTN.lock().unwrap().is_some();
+            let hover_btn = HOVERED_ANY.load(Ordering::Relaxed);
             if let Ok(hc) = LoadCursorW(None, if hover_btn { IDC_HAND } else { IDC_ARROW }) {
                 let _ = SetCursor(hc);
                 return LRESULT(1);
@@ -302,12 +448,31 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as i32;
             let s = current_settings();
-            let count = renderer_v2::enabled_modules(&s).len().max(1);
-            let cur = ACTIVE_TAB.load(Ordering::Relaxed);
-            if delta < 0 {
-                ACTIVE_TAB.store((cur + 1) % count, Ordering::Relaxed);
-            } else if delta > 0 {
-                ACTIVE_TAB.store((cur + count - 1) % count, Ordering::Relaxed);
+            let mods = renderer_v2::enabled_modules(&s);
+            let cur_tab = ACTIVE_TAB.load(Ordering::Relaxed);
+            let active_id = mods[cur_tab % mods.len()];
+            let step = if delta < 0 { 1isize } else { -1isize };
+            let mut st = GLOBAL_STATE.lock().unwrap();
+            if active_id == "clipboard" {
+                let next = (st.clip_scroll as isize + step).max(0) as usize;
+                st.clip_scroll = next;
+            } else if active_id == "shelf" {
+                let next = (st.shelf_scroll as isize + step).max(0) as usize;
+                st.shelf_scroll = next;
+            } else if active_id == "focus" {
+                let next = (st.focus_scroll as isize + step).max(0) as usize;
+                st.focus_scroll = next;
+            } else if active_id == "overview" && st.show_overview_alerts {
+                let next = (st.notif_scroll as isize + step).max(0) as usize;
+                st.notif_scroll = next;
+            } else {
+                drop(st);
+                let count = mods.len().max(1);
+                if delta < 0 {
+                    ACTIVE_TAB.store((cur_tab + 1) % count, Ordering::Relaxed);
+                } else if delta > 0 {
+                    ACTIVE_TAB.store((cur_tab + count - 1) % count, Ordering::Relaxed);
+                }
             }
             LRESULT(0)
         }
@@ -350,21 +515,30 @@ unsafe extern "system" fn overlay_wnd_proc(
                         }
                         HitAction::SelectTab(tab) => {
                             ACTIVE_TAB.store(tab, Ordering::Relaxed);
+                            GLOBAL_STATE.lock().unwrap().show_overview_alerts = false;
                         }
                         HitAction::TimerPreset(secs) => {
                             start_timer(secs, &format!("{}m Focus", secs / 60));
                         }
                         HitAction::TimerTogglePause => crate::state::toggle_timer_pause(),
                         HitAction::TimerStop => stop_timer(),
-                        HitAction::OpenControl => launch_control_center(),
+                        HitAction::OpenControl => {
+                            collapse_overlay_now();
+                            launch_control_center();
+                        }
+                        HitAction::CollapseNotch => {
+                            collapse_overlay_now();
+                        }
                         HitAction::ShelfStack(is_work) => {
-                            GLOBAL_STATE.lock().unwrap().active_shelf_stack =
-                                if is_work { "Work" } else { "Temp" }.to_string();
+                            let mut st = GLOBAL_STATE.lock().unwrap();
+                            st.active_shelf_stack = if is_work { "Work" } else { "Temp" }.to_string();
+                            st.shelf_scroll = 0;
                         }
                         HitAction::OpenShelfItem(idx) => {
                             let d = current_user_data();
                             if let Some(item) = d.shelf_items.get(idx) {
                                 shelf_drop::open_shelf_file(&item.path);
+                                collapse_overlay_now();
                             }
                         }
                         HitAction::RemoveShelfItem(idx) => {
@@ -381,6 +555,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                             d.shelf_items.retain(|it| it.stack != stack);
                             let _ = storage::save_user_data(&d);
                             *LIVE_USER_DATA.lock().unwrap() = Some(d);
+                            GLOBAL_STATE.lock().unwrap().shelf_scroll = 0;
                         }
                         HitAction::PinClip(id) => {
                             let mut d = current_user_data();
@@ -397,15 +572,16 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 copy_text_to_clipboard(&c.text);
                             }
                         }
-                        HitAction::ToggleDropPin => {
-                            let mut d = current_user_data();
-                            d.settings.lumora_drop_pin = !d.settings.lumora_drop_pin;
-                            let pin_on = d.settings.lumora_drop_pin;
-                            let _ = storage::save_user_data(&d);
-                            *LIVE_SETTINGS.lock().unwrap() = Some(d.settings.clone());
+                        HitAction::ToggleClearIncludePinned => {
+                            let mut st = GLOBAL_STATE.lock().unwrap();
+                            st.clipboard_include_pinned = !st.clipboard_include_pinned;
+                        }
+                        HitAction::ClearClipboard => {
+                            let inc_pinned = GLOBAL_STATE.lock().unwrap().clipboard_include_pinned;
+                            let _ = storage::clear_clipboard(inc_pinned);
+                            let d = storage::load_user_data();
                             *LIVE_USER_DATA.lock().unwrap() = Some(d);
-                            lan_drop::stop();
-                            lan_drop::ensure_started(pin_on);
+                            GLOBAL_STATE.lock().unwrap().clip_scroll = 0;
                         }
                         HitAction::ToggleNote(id) => {
                             let mut d = current_user_data();
@@ -415,17 +591,55 @@ unsafe extern "system" fn overlay_wnd_proc(
                             let _ = storage::save_user_data(&d);
                             *LIVE_USER_DATA.lock().unwrap() = Some(d);
                         }
-                        HitAction::CycleConvMode => {
+                        HitAction::ToggleOverviewAlerts => {
                             let mut st = GLOBAL_STATE.lock().unwrap();
-                            st.converter_mode = (st.converter_mode + 1) % 3;
+                            st.show_overview_alerts = !st.show_overview_alerts;
+                            st.notif_scroll = 0;
                         }
-                        HitAction::StepConvVal(delta) => {
-                            let mut st = GLOBAL_STATE.lock().unwrap();
-                            st.converter_value = (st.converter_value + delta as f64).max(0.0);
+                        HitAction::DismissNotif(id) => {
+                            let _ = storage::dismiss_notification(id);
+                            let d = storage::load_user_data();
+                            *LIVE_USER_DATA.lock().unwrap() = Some(d);
                         }
-                        HitAction::ToggleTempUnit => {
+                        HitAction::DismissActiveToast => {
+                            GLOBAL_STATE.lock().unwrap().notification.until = None;
+                        }
+                        HitAction::ClearAllNotifs => {
+                            let _ = storage::clear_notifications();
+                            let d = storage::load_user_data();
+                            *LIVE_USER_DATA.lock().unwrap() = Some(d);
+                            GLOBAL_STATE.lock().unwrap().notif_scroll = 0;
+                        }
+                        HitAction::ScrollList(dir) => {
+                            let s = current_settings();
+                            let mods = renderer_v2::enabled_modules(&s);
+                            let active_id = mods[ACTIVE_TAB.load(Ordering::Relaxed) % mods.len()];
                             let mut st = GLOBAL_STATE.lock().unwrap();
-                            st.temp_fahrenheit = !st.temp_fahrenheit;
+                            if active_id == "clipboard" {
+                                st.clip_scroll = (st.clip_scroll as i32 + dir).max(0) as usize;
+                            } else if active_id == "shelf" {
+                                st.shelf_scroll = (st.shelf_scroll as i32 + dir).max(0) as usize;
+                            } else if active_id == "focus" {
+                                st.focus_scroll = (st.focus_scroll as i32 + dir).max(0) as usize;
+                            } else if active_id == "overview" && st.show_overview_alerts {
+                                st.notif_scroll = (st.notif_scroll as i32 + dir).max(0) as usize;
+                            }
+                        }
+                        HitAction::LaunchQuickTool(cmd) => {
+                            collapse_overlay_now();
+                            run_quick_tool(cmd);
+                        }
+                        HitAction::ActivateTrayApp(idx) => {
+                            let path_opt = GLOBAL_STATE
+                                .lock()
+                                .unwrap()
+                                .tray_apps
+                                .get(idx)
+                                .map(|a| a.exe_path.clone());
+                            collapse_overlay_now();
+                            if let Some(p) = path_opt {
+                                activate_tray_app(&p);
+                            }
                         }
                         HitAction::CloseCommandBar => {
                             GLOBAL_STATE.lock().unwrap().command_bar.active = false;
@@ -436,8 +650,11 @@ unsafe extern "system" fn overlay_wnd_proc(
                 }
             }
             if !handled {
-                let next = !CLICK_EXPANDED.load(Ordering::Relaxed);
-                CLICK_EXPANDED.store(next, Ordering::Relaxed);
+                let s = current_settings();
+                if !s.expand_on_hover {
+                    let next = !CLICK_EXPANDED.load(Ordering::Relaxed);
+                    CLICK_EXPANDED.store(next, Ordering::Relaxed);
+                }
             }
             LRESULT(0)
         }
@@ -462,7 +679,6 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_DESTROY => {
             let _ = UnregisterHotKey(hwnd, HOTKEY_HIDE_SHOW_ID);
             let _ = UnregisterHotKey(hwnd, HOTKEY_COMMAND_BAR_ID);
-            lan_drop::stop();
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -522,27 +738,39 @@ fn handle_menu_command(hwnd: HWND, cmd: usize) {
     }
 }
 
-fn target_dimensions(kind: IslandKind, expanded: bool, settings: &Settings) -> (f32, f32) {
+fn target_dimensions(
+    kind: IslandKind,
+    expanded: bool,
+    settings: &Settings,
+    state: &crate::state::SharedState,
+) -> (f32, f32) {
+    let has_privacy = settings.privacy_dots
+        && ((settings.privacy_dots_mic && state.privacy.mic_active)
+            || (settings.privacy_dots_cam && state.privacy.cam_active));
+    let has_speed = settings.show_speed_in_pill && state.hardware.net_down_kbps >= 1.0;
+    let extra_w = (if has_privacy { 24.0 } else { 0.0 }) + (if has_speed { 36.0 } else { 0.0 });
+
     match kind {
         IslandKind::Idle => {
             if expanded {
-                (476.0, 198.0)
+                (516.0, 214.0)
             } else if settings.shape_style == ShapeStyle::Line {
                 (184.0, 8.0)
             } else {
-                (224.0, 34.0)
+                (224.0 + extra_w, 34.0)
             }
         }
         IslandKind::ParkedShelf => (310.0, 38.0),
         IslandKind::Media => {
             if expanded {
-                (390.0, 184.0)
+                (396.0, 184.0)
             } else {
-                (260.0, 36.0)
+                (260.0 + if has_privacy { 26.0 } else { 0.0 }, 36.0)
             }
         }
+        IslandKind::Notification => (396.0, 68.0),
         IslandKind::Volume | IslandKind::Brightness | IslandKind::Battery => (270.0, 38.0),
-        IslandKind::Notification | IslandKind::Clipboard => (320.0, 42.0),
+        IslandKind::Clipboard => (320.0, 42.0),
         IslandKind::Bluetooth => (295.0, 38.0),
         IslandKind::CapsLock | IslandKind::DoNotDisturb => (268.0, 34.0),
         IslandKind::Timer => (240.0, 36.0),
@@ -621,6 +849,7 @@ pub fn run_overlay_blocking() {
         let mut spring_opacity = SpringValue::new(1.0);
         let start_time = Instant::now();
         let mut last_tick = start_time;
+        let mut outside_since: Option<Instant> = None;
         let mut last_topmost = true;
         let mut last_privacy_shield = settings.privacy_shield;
         let _ = SetWindowDisplayAffinity(
@@ -670,9 +899,14 @@ pub fn run_overlay_blocking() {
             }
             let hidden = !settings.enabled || USER_HIDDEN.load(Ordering::Relaxed) || fullscreen_hide;
 
-            // Unhide on hover near top edge if enabled
+            // Never unhide on hover when user explicitly hid via Ctrl+Alt+D
             let mut cursor_unhide = false;
-            if hidden && settings.enabled && !fullscreen_hide && settings.unhide_on_hover {
+            if hidden
+                && settings.enabled
+                && !USER_HIDDEN.load(Ordering::Relaxed)
+                && !fullscreen_hide
+                && settings.unhide_on_hover
+            {
                 let mut pt = POINT::default();
                 if GetCursorPos(&mut pt).is_ok() {
                     let (ox, oy, ow, oh) = *LAST_PILL_ORIGIN.lock().unwrap();
@@ -697,20 +931,33 @@ pub fn run_overlay_blocking() {
                 || (settings.expand_on_hover && HOVERED.load(Ordering::Relaxed))
                 || (settings.media_auto_expand && kind == IslandKind::Media && state_snapshot.media.is_playing);
 
-            // Manage on-demand Lumora Drop LAN server
-            if expanded && kind == IslandKind::Idle && !state_snapshot.command_bar.active {
-                let mods = renderer_v2::enabled_modules(&settings);
-                let active_mod = mods[ACTIVE_TAB.load(Ordering::Relaxed) % mods.len()];
-                if active_mod == "drop" {
-                    lan_drop::ensure_started(settings.lumora_drop_pin);
+            // Auto-collapse watchdog: clears stale hover/click expand if cursor stays outside > 360ms
+            if expanded && !drag_woken && !state_snapshot.command_bar.active {
+                let mut pt = POINT::default();
+                let is_inside = if GetCursorPos(&mut pt).is_ok() {
+                    let (ox, oy, ow, oh) = *LAST_PILL_ORIGIN.lock().unwrap();
+                    let pad = 10;
+                    pt.x >= ox - pad
+                        && pt.x <= ox + ow as i32 + pad
+                        && pt.y >= oy - pad
+                        && pt.y <= oy + oh as i32 + pad
                 } else {
-                    lan_drop::stop();
+                    false
+                };
+                if is_inside {
+                    outside_since = None;
+                } else {
+                    let started_out = *outside_since.get_or_insert(now);
+                    if now.saturating_duration_since(started_out) >= Duration::from_millis(360) {
+                        collapse_overlay_now();
+                        outside_since = None;
+                    }
                 }
             } else {
-                lan_drop::stop();
+                outside_since = None;
             }
 
-            let (tw, th) = target_dimensions(kind, expanded, &settings);
+            let (tw, th) = target_dimensions(kind, expanded, &settings, &state_snapshot);
             spring_w.target = tw;
             spring_h.target = th;
             spring_opacity.target = if hidden && !cursor_unhide { 0.0 } else { 1.0 };

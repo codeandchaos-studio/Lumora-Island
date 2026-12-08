@@ -11,7 +11,10 @@ pub mod updater;
 pub use avatars::{AVATARS, AvatarAsset, AvatarGroup, find_avatar};
 pub use brand::*;
 pub use color::RgbaColor;
-pub use data::{ClipboardItem, LumoraUserData, NoteItem, ScreenTimeStore, ShelfItem};
+pub use data::{
+    ClipboardItem, LumoraUserData, NoteItem, NotificationHistoryItem, RuntimeTelemetry,
+    ScreenTimeStore, ShelfItem, TrayAppSnapshot,
+};
 pub use settings::*;
 pub use themes::{ThemePalette, THEME_PALETTES, find_theme};
 
@@ -115,5 +118,21 @@ mod tests {
         assert_eq!(AVATARS.len(), 26);
         assert_eq!(find_avatar("girl_08").id, "girl_08");
         assert!(find_avatar("boy_01").png_bytes.starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn removes_drop_and_units_and_upgrades_red_mic_dot() {
+        let mut s = Settings::default();
+        s.module_order = vec![
+            "overview".to_string(),
+            "drop".to_string(),
+            "weather".to_string(),
+            "clipboard".to_string(),
+        ];
+        s.mic_dot_hex = "#FF9500".to_string();
+        let clean = s.sanitized();
+        assert!(!clean.module_order.iter().any(|m| m == "drop" || m == "weather"));
+        assert_eq!(clean.module_order, vec!["overview", "clipboard", "shelf", "focus", "system"]);
+        assert_eq!(clean.mic_dot_hex, "#EF4444");
     }
 }

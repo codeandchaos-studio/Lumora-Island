@@ -25,7 +25,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -58,17 +59,23 @@ pub enum HitAction {
     TimerTogglePause,
     TimerStop,
     OpenControl,
+    CollapseNotch,
     ShelfStack(bool),
     OpenShelfItem(usize),
     RemoveShelfItem(usize),
     ClearShelfStack,
     PinClip(u64),
     CopyClip(u64),
-    ToggleDropPin,
+    ToggleClearIncludePinned,
+    ClearClipboard,
     ToggleNote(u64),
-    CycleConvMode,
-    StepConvVal(i32),
-    ToggleTempUnit,
+    ToggleOverviewAlerts,
+    DismissNotif(u64),
+    DismissActiveToast,
+    ClearAllNotifs,
+    ScrollList(i32),
+    LaunchQuickTool(u8),
+    ActivateTrayApp(usize),
     CloseCommandBar,
 }
 
@@ -185,12 +192,13 @@ impl IslandRenderer {
         false
     }
 
-    pub(crate) fn text_format(
+    fn text_format_inner(
         &self,
         font_family: &str,
         size: f32,
         bold: bool,
         align: u32,
+        wrap: bool,
     ) -> windows::core::Result<IDWriteTextFormat> {
         let family = if font_family.trim().is_empty() {
             "Segoe UI Variable Display"
@@ -220,10 +228,38 @@ impl IslandRenderer {
                 _ => DWRITE_TEXT_ALIGNMENT_LEADING,
             };
             let _ = fmt.SetTextAlignment(text_align);
-            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = fmt.SetParagraphAlignment(if wrap {
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+            } else {
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+            });
+            let _ = fmt.SetWordWrapping(if wrap {
+                DWRITE_WORD_WRAPPING_EMERGENCY_BREAK
+            } else {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            });
             Ok(fmt)
         }
+    }
+
+    pub(crate) fn text_format(
+        &self,
+        font_family: &str,
+        size: f32,
+        bold: bool,
+        align: u32,
+    ) -> windows::core::Result<IDWriteTextFormat> {
+        self.text_format_inner(font_family, size, bold, align, false)
+    }
+
+    pub(crate) fn text_format_wrapped(
+        &self,
+        font_family: &str,
+        size: f32,
+        bold: bool,
+        align: u32,
+    ) -> windows::core::Result<IDWriteTextFormat> {
+        self.text_format_inner(font_family, size, bold, align, true)
     }
 
     pub(crate) fn brush(&self, c: RgbaColor, alpha_mul: f32) -> windows::core::Result<ID2D1SolidColorBrush> {
@@ -893,6 +929,54 @@ impl IslandRenderer {
         }
     }
 
+    unsafe fn draw_resting_privacy_dots(
+        &self,
+        cy: f32,
+        mut rx: f32,
+        state: &SharedState,
+        settings: &Settings,
+        opacity: f32,
+        time_sec: f64,
+    ) -> f32 {
+        let colors = settings.resolved_colors();
+        let pulse = if settings.privacy_dots_pulse {
+            0.72 + 0.28 * (time_sec as f32 * 4.0).sin()
+        } else {
+            1.0
+        };
+        if settings.privacy_dots && settings.privacy_dots_cam && state.privacy.cam_active {
+            if let Ok(glow) = self.brush(colors.cam_dot, opacity * 0.26 * pulse) {
+                self.render_target.FillEllipse(
+                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx, y: cy }, radiusX: 8.5, radiusY: 8.5 },
+                    &glow,
+                );
+            }
+            if let Ok(br) = self.brush(colors.cam_dot, opacity) {
+                self.render_target.FillEllipse(
+                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx, y: cy }, radiusX: 5.5, radiusY: 5.5 },
+                    &br,
+                );
+            }
+            rx -= 15.0;
+        }
+        if settings.privacy_dots && settings.privacy_dots_mic && state.privacy.mic_active {
+            if let Ok(glow) = self.brush(colors.mic_dot, opacity * 0.28 * pulse) {
+                self.render_target.FillEllipse(
+                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx, y: cy }, radiusX: 8.5, radiusY: 8.5 },
+                    &glow,
+                );
+            }
+            if let Ok(br) = self.brush(colors.mic_dot, opacity) {
+                self.render_target.FillEllipse(
+                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx, y: cy }, radiusX: 5.5, radiusY: 5.5 },
+                    &br,
+                );
+            }
+            rx -= 15.0;
+        }
+        rx
+    }
+
     unsafe fn draw_idle_pill(
         &self,
         rect: D2D_RECT_F,
@@ -915,77 +999,60 @@ impl IslandRenderer {
             now.wDay,
             short_month(now.wMonth)
         );
-        let display = if settings.status_banner_enabled && !settings.status_banner_text.trim().is_empty() {
-            settings.status_banner_text.trim().to_string()
-        } else if settings.date_first {
+        let display = if settings.date_first {
             format!("{}  {}", date_str, clock_str)
         } else {
             format!("{}  {}", clock_str, date_str)
         };
 
+        let mut rx = self.draw_resting_privacy_dots(cy, rect.right - 15.0, state, settings, opacity, time_sec);
+
+        if settings.show_speed_in_pill && state.hardware.net_down_kbps >= 1.0 {
+            let spd = if state.hardware.net_down_kbps >= 1024.0 {
+                format!("{:.1}M", state.hardware.net_down_kbps / 1024.0)
+            } else {
+                format!("{:.0}K", state.hardware.net_down_kbps)
+            };
+            if let (Ok(fmt), Ok(s_br)) = (
+                self.text_format(&settings.font_family, 10.5 * settings.text_scale, true, 2),
+                self.brush(accent, opacity * 0.92),
+            ) {
+                self.draw_text(
+                    &spd,
+                    D2D_RECT_F { left: rx - 46.0, top: rect.top, right: rx - 4.0, bottom: rect.bottom },
+                    &fmt,
+                    &s_br,
+                );
+                rx -= 44.0;
+            }
+        }
+
+        if settings.do_not_disturb_indicator && state.dnd.enabled {
+            if let (Ok(br), Ok(fmt)) = (
+                self.brush(sec, opacity * 0.9),
+                self.text_format(&settings.font_family, 10.0, true, 1),
+            ) {
+                self.draw_text(
+                    "DND",
+                    D2D_RECT_F { left: rx - 26.0, top: rect.top, right: rx, bottom: rect.bottom },
+                    &fmt,
+                    &br,
+                );
+                rx -= 28.0;
+            }
+        }
+
         if let (Ok(fmt), Ok(fg_br)) = (
-            self.text_format(&settings.font_family, 12.5 * settings.text_scale, true, 1),
+            self.text_format(&settings.font_family, 12.2 * settings.text_scale, true, 1),
             self.brush(fg, opacity),
         ) {
             let text_rc = D2D_RECT_F {
-                left: rect.left + 32.0,
+                left: rect.left + 34.0,
                 top: rect.top,
-                right: rect.right - 28.0,
+                right: (rx - 4.0).max(rect.left + 80.0),
                 bottom: rect.bottom,
             };
             self.draw_text(&display, text_rc, &fmt, &fg_br);
-        }
-
-        // Privacy dots (mic / cam) + DND badge on right edge
-        let mut rx = rect.right - 16.0;
-        let colors = settings.resolved_colors();
-        let pulse = if settings.privacy_dots_pulse {
-            0.65 + 0.35 * (time_sec as f32 * 4.0).sin()
-        } else {
-            1.0
-        };
-        if settings.privacy_dots && settings.privacy_dots_cam && state.privacy.cam_active {
-            if let Ok(br) = self.brush(colors.cam_dot, opacity * pulse) {
-                self.render_target.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: rx, y: cy },
-                        radiusX: 3.5,
-                        radiusY: 3.5,
-                    },
-                    &br,
-                );
-            }
-            rx -= 10.0;
-        }
-        if settings.privacy_dots && settings.privacy_dots_mic && state.privacy.mic_active {
-            if let Ok(br) = self.brush(colors.mic_dot, opacity * pulse) {
-                self.render_target.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: rx, y: cy },
-                        radiusX: 3.5,
-                        radiusY: 3.5,
-                    },
-                    &br,
-                );
-            }
-            rx -= 10.0;
-        }
-        if settings.do_not_disturb_indicator && state.dnd.enabled {
-            if let Ok(br) = self.brush(sec, opacity * 0.9) {
-                if let Ok(fmt) = self.text_format(&settings.font_family, 10.0, true, 1) {
-                    self.draw_text(
-                        "DND",
-                        D2D_RECT_F {
-                            left: rx - 20.0,
-                            top: rect.top,
-                            right: rx + 6.0,
-                            bottom: rect.bottom,
-                        },
-                        &fmt,
-                        &br,
-                    );
-                }
-            }
         }
     }
 
@@ -1441,11 +1508,18 @@ impl IslandRenderer {
             );
         }
 
-        let spec_w = 52.0;
+        let rx_after_dots =
+            self.draw_resting_privacy_dots(cy, rect.right - 14.0, state, settings, opacity, time_sec);
+        let spec_right = if rx_after_dots < rect.right - 15.0 {
+            rx_after_dots - 2.0
+        } else {
+            rect.right - 10.0
+        };
+        let spec_w = 50.0;
         let title_rc = D2D_RECT_F {
             left: art_rc.right + 10.0,
             top: rect.top,
-            right: rect.right - spec_w - 14.0,
+            right: spec_right - spec_w - 8.0,
             bottom: rect.bottom,
         };
         let label = if settings.media_pill_clock {
@@ -1468,9 +1542,9 @@ impl IslandRenderer {
 
         self.draw_spectrum(
             D2D_RECT_F {
-                left: rect.right - spec_w - 10.0,
+                left: spec_right - spec_w,
                 top: cy - 9.0,
-                right: rect.right - 10.0,
+                right: spec_right,
                 bottom: cy + 9.0,
             },
             &state.spectrum_bands,
@@ -2102,7 +2176,7 @@ impl IslandRenderer {
     }
 
     unsafe fn draw_notification(
-        &self,
+        &mut self,
         rect: D2D_RECT_F,
         state: &SharedState,
         fg: RgbaColor,
@@ -2111,12 +2185,81 @@ impl IslandRenderer {
         settings: &Settings,
         opacity: f32,
     ) {
-        let sub = if state.notification.title.is_empty() {
-            &state.notification.body
-        } else {
-            &state.notification.title
+        let icon_rc = D2D_RECT_F {
+            left: rect.left + 14.0,
+            top: rect.top + 14.0,
+            right: rect.left + 44.0,
+            bottom: rect.top + 44.0,
         };
-        self.draw_two_col(rect, &state.notification.app_name, sub, fg, sec, accent, settings, opacity);
+        if let (Ok(ib), Ok(bd), Ok(bf), Ok(abr)) = (
+            self.brush(accent, 0.22 * opacity),
+            self.brush(accent, 0.55 * opacity),
+            self.text_format(&settings.font_family, 11.0, true, 1),
+            self.brush(accent, opacity),
+        ) {
+            let rr = D2D1_ROUNDED_RECT { rect: icon_rc, radiusX: 8.0, radiusY: 8.0 };
+            self.render_target.FillRoundedRectangle(&rr, &ib);
+            self.render_target.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+            let abbr: String = state.notification.app_name.chars().take(2).collect::<String>().to_uppercase();
+            self.draw_text(&abbr, icon_rc, &bf, &abr);
+        }
+
+        let dis_rc = D2D_RECT_F {
+            left: rect.right - 74.0,
+            top: rect.top + 18.0,
+            right: rect.right - 14.0,
+            bottom: rect.top + 42.0,
+        };
+        self.hit_targets.push(HitTarget {
+            rect: dis_rc,
+            action: HitAction::DismissActiveToast,
+        });
+        if let (Ok(dbg), Ok(dbd), Ok(df), Ok(fgb)) = (
+            self.brush(accent, 0.16 * opacity),
+            self.brush(accent, 0.42 * opacity),
+            self.text_format(&settings.font_family, 10.5, true, 1),
+            self.brush(fg, opacity),
+        ) {
+            let rr = D2D1_ROUNDED_RECT { rect: dis_rc, radiusX: 7.0, radiusY: 7.0 };
+            self.render_target.FillRoundedRectangle(&rr, &dbg);
+            self.render_target.DrawRoundedRectangle(&rr, &dbd, 1.0, None);
+            self.draw_text("Dismiss", dis_rc, &df, &fgb);
+        }
+
+        let tx_l = icon_rc.right + 12.0;
+        let tx_r = dis_rc.left - 10.0;
+        if let (Ok(af), Ok(tf), Ok(bf), Ok(abr), Ok(fgb), Ok(secb)) = (
+            self.text_format(&settings.font_family, 10.5, true, 0),
+            self.text_format(&settings.font_family, 12.5, true, 0),
+            self.text_format(&settings.font_family, 11.0, false, 0),
+            self.brush(accent, opacity),
+            self.brush(fg, opacity),
+            self.brush(sec, opacity),
+        ) {
+            self.draw_text(
+                &state.notification.app_name,
+                D2D_RECT_F { left: tx_l, top: rect.top + 8.0, right: tx_r, bottom: rect.top + 22.0 },
+                &af,
+                &abr,
+            );
+            let headline = if state.notification.title.is_empty() {
+                "New Alert"
+            } else {
+                &state.notification.title
+            };
+            self.draw_text(
+                headline,
+                D2D_RECT_F { left: tx_l, top: rect.top + 22.0, right: tx_r, bottom: rect.top + 40.0 },
+                &tf,
+                &fgb,
+            );
+            self.draw_text(
+                &state.notification.body,
+                D2D_RECT_F { left: tx_l, top: rect.top + 40.0, right: tx_r, bottom: rect.bottom - 6.0 },
+                &bf,
+                &secb,
+            );
+        }
     }
 
     unsafe fn draw_dnd(

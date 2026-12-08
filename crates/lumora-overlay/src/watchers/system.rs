@@ -1,11 +1,20 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use lumora_core::{ClipboardItem, storage};
+use lumora_core::{ClipboardItem, RuntimeTelemetry, TrayAppSnapshot, storage};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HGLOBAL};
+use windows::Win32::Foundation::{BOOL, CloseHandle, FILETIME, HGLOBAL, HWND, LPARAM};
+use windows::Win32::Media::Audio::{
+    AudioSessionStateActive, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+    eCapture, eConsole,
+};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW,
@@ -13,8 +22,8 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_QWORD, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
-    RegQueryValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_QWORD, RegCloseKey, RegEnumKeyExW,
+    RegOpenKeyExW, RegQueryValueExW,
 };
 use windows::Win32::System::SystemInformation::{
     GlobalMemoryStatusEx, MEMORYSTATUSEX,
@@ -26,7 +35,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME, SHQueryUserNotificationState,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+};
 
 use crate::state::{GLOBAL_STATE, SPARKLINE_SAMPLES};
 use crate::watchers::should_stop;
@@ -201,6 +212,9 @@ fn foreground_app_label() -> Option<String> {
 }
 
 fn system_poll_loop() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
     let mut prev_ac: Option<u8> = None;
     let mut warned_low = false;
     let mut prev_dnd: Option<bool> = None;
@@ -209,9 +223,10 @@ fn system_poll_loop() {
     let mut prev_user = 0u64;
     let mut prev_net: Option<(u64, u64, Instant)> = None;
     let mut last_screen_flush = Instant::now();
-    let mut pending_app_secs: std::collections::BTreeMap<String, u64> =
-        std::collections::BTreeMap::new();
+    let mut pending_app_secs: BTreeMap<String, u64> = BTreeMap::new();
     let mut tick_count: u64 = 0;
+    let mut cached_wifi = (String::new(), 0u8);
+    let mut cached_tray = discover_tray_apps();
 
     while !should_stop() {
         tick_count += 1;
@@ -246,8 +261,8 @@ fn system_poll_loop() {
             }
         }
 
-        // 2. Privacy dots (Mic / Camera ConsentStore)
-        let mic_active = is_capability_active("microphone");
+        // 2. Privacy dots (HKCU + HKLM ConsentStore + live WASAPI Audio Capture)
+        let mic_active = is_capability_active("microphone") || is_wasapi_mic_in_use();
         let cam_active = is_capability_active("webcam");
 
         // 3. Do Not Disturb / Quiet Time
@@ -325,6 +340,13 @@ fn system_poll_loop() {
             rates
         };
 
+        if tick_count % 10 == 1 {
+            cached_wifi = query_wifi_status();
+        }
+        if tick_count % 4 == 0 {
+            cached_tray = discover_tray_apps();
+        }
+
         {
             let mut st = GLOBAL_STATE.lock().unwrap();
             st.privacy.mic_active = mic_active;
@@ -339,6 +361,9 @@ fn system_poll_loop() {
             st.hardware.ram_total_gb = ram_total_gb;
             st.hardware.net_down_kbps = down_kbps;
             st.hardware.net_up_kbps = up_kbps;
+            st.hardware.wifi_ssid = cached_wifi.0.clone();
+            st.hardware.wifi_signal = cached_wifi.1;
+            st.tray_apps = cached_tray.clone();
             if st.hardware.cpu_history.len() >= SPARKLINE_SAMPLES {
                 st.hardware.cpu_history.remove(0);
             }
@@ -347,6 +372,18 @@ fn system_poll_loop() {
                 st.hardware.ram_history.remove(0);
             }
             st.hardware.ram_history.push(ram_pct);
+        }
+
+        if tick_count % 3 == 0 {
+            storage::save_runtime_telemetry(&RuntimeTelemetry {
+                wifi_ssid: cached_wifi.0.clone(),
+                wifi_signal: cached_wifi.1,
+                down_bps: (down_kbps * 1024.0) as u64,
+                up_bps: (up_kbps * 1024.0) as u64,
+                mic_active,
+                cam_active,
+                tray_apps: cached_tray.clone(),
+            });
         }
 
         // 5. Screen time accumulator (roughly 1s ticks every 2nd loop = 1.4s -> flush every 20s)
@@ -379,6 +416,39 @@ fn system_poll_loop() {
 
         std::thread::sleep(Duration::from_millis(700));
     }
+    unsafe {
+        CoUninitialize();
+    }
+}
+
+fn is_wasapi_mic_in_use() -> bool {
+    unsafe {
+        let Ok(enumerator) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return false;
+        };
+        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) else {
+            return false;
+        };
+        let Ok(mgr) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+            return false;
+        };
+        let Ok(sessions) = mgr.GetSessionEnumerator() else {
+            return false;
+        };
+        let count = sessions.GetCount().unwrap_or(0);
+        for i in 0..count {
+            if let Ok(ctl) = sessions.GetSession(i) {
+                if let Ok(state) = ctl.GetState() {
+                    if state == AudioSessionStateActive {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
 }
 
 fn is_capability_active(cap: &str) -> bool {
@@ -386,17 +456,18 @@ fn is_capability_active(cap: &str) -> bool {
         "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{}",
         cap
     );
-    check_consent_key_active(&base, 0)
+    check_consent_key_active(HKEY_CURRENT_USER, &base, 0)
+        || check_consent_key_active(HKEY_LOCAL_MACHINE, &base, 0)
 }
 
-fn check_consent_key_active(path: &str, depth: u8) -> bool {
-    if depth > 2 {
+fn check_consent_key_active(root: HKEY, path: &str, depth: u8) -> bool {
+    if depth > 4 {
         return false;
     }
     let wide: Vec<u16> = OsStr::new(path).encode_wide().chain(Some(0)).collect();
     unsafe {
         let mut hkey = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
+        if RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
             return false;
         }
 
@@ -439,10 +510,10 @@ fn check_consent_key_active(path: &str, depth: u8) -> bool {
             if RegEnumKeyExW(
                 hkey,
                 idx,
-                windows::core::PWSTR(name_buf.as_mut_ptr()),
+                PWSTR(name_buf.as_mut_ptr()),
                 &mut name_len,
                 None,
-                windows::core::PWSTR::null(),
+                PWSTR::null(),
                 None,
                 None,
             )
@@ -452,7 +523,7 @@ fn check_consent_key_active(path: &str, depth: u8) -> bool {
             }
             let sub = String::from_utf16_lossy(&name_buf[..name_len as usize]);
             let next = format!("{}\\{}", path, sub);
-            if check_consent_key_active(&next, depth + 1) {
+            if check_consent_key_active(root, &next, depth + 1) {
                 found = true;
                 break;
             }
@@ -462,4 +533,127 @@ fn check_consent_key_active(path: &str, depth: u8) -> bool {
         let _ = RegCloseKey(hkey);
         found
     }
+}
+
+fn query_wifi_status() -> (String, u8) {
+    let out = std::process::Command::new("netsh")
+        .args(["wlan", "show", "interfaces"])
+        .creation_flags(0x0800_0000)
+        .output();
+    let Ok(out) = out else {
+        return ("Ethernet / Offline".to_string(), 0);
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut ssid = String::new();
+    let mut sig = 0u8;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("SSID") && !trimmed.starts_with("SSID name") {
+            if let Some((_, v)) = trimmed.split_once(':') {
+                let s = v.trim();
+                if !s.is_empty() {
+                    ssid = s.to_string();
+                }
+            }
+        } else if trimmed.starts_with("Signal") {
+            if let Some((_, v)) = trimmed.split_once(':') {
+                let digits: String = v.chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Ok(n) = digits.parse::<u8>() {
+                    sig = n.min(100);
+                }
+            }
+        }
+    }
+    if ssid.is_empty() {
+        ("Wired / No Wi-Fi".to_string(), 0)
+    } else {
+        (ssid, sig)
+    }
+}
+
+fn discover_tray_apps() -> Vec<TrayAppSnapshot> {
+    let mut map: BTreeMap<String, TrayAppSnapshot> = BTreeMap::new();
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let map = &mut *(lparam.0 as *mut BTreeMap<String, TrayAppSnapshot>);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return BOOL(1);
+        }
+        let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return BOOL(1);
+        };
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            proc_h,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(proc_h);
+        if !ok || len == 0 {
+            return BOOL(1);
+        }
+        let exe_path = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe = exe_path.rsplit('\\').next().unwrap_or(&exe_path);
+        let lower = exe.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "lumora-overlay.exe"
+                | "lumora-control.exe"
+                | "svchost.exe"
+                | "csrss.exe"
+                | "dwm.exe"
+                | "explorer.exe"
+                | "runtimebroker.exe"
+                | "searchhost.exe"
+                | "startmenuexperiencehost.exe"
+                | "textinputhost.exe"
+        ) {
+            return BOOL(1);
+        }
+
+        let label = match lower.as_str() {
+            "discord.exe" => "Discord",
+            "whatsapp.exe" => "WhatsApp",
+            "onedrive.exe" => "OneDrive",
+            "nvcontainer.exe" | "nvidia overlay.exe" | "nvcplui.exe" => "NVIDIA",
+            "sechealthui.exe" | "securityhealthsystray.exe" => "Security",
+            "spotify.exe" => "Spotify",
+            "telegram.exe" => "Telegram",
+            "steam.exe" => "Steam",
+            "chrome.exe" => "Chrome",
+            "msedge.exe" => "Edge",
+            "code.exe" => "VS Code",
+            "slack.exe" => "Slack",
+            "teams.exe" | "ms-teams.exe" => "Teams",
+            _ => {
+                let mut tbuf = [0u16; 64];
+                let tlen = GetWindowTextW(hwnd, &mut tbuf);
+                if tlen <= 0 {
+                    return BOOL(1);
+                }
+                exe.trim_end_matches(".exe")
+            }
+        };
+
+        let label_owned = label.to_string();
+        let key = label_owned.to_ascii_lowercase();
+        map.entry(key.clone()).or_insert_with(|| TrayAppSnapshot {
+            id: key,
+            name: label_owned,
+            exe_path,
+            status: "Running".to_string(),
+            active: true,
+        });
+        BOOL(1)
+    }
+
+    unsafe {
+        let ptr = &mut map as *mut BTreeMap<String, TrayAppSnapshot>;
+        let _ = EnumWindows(Some(enum_proc), LPARAM(ptr as isize));
+    }
+    map.into_values().take(14).collect()
 }

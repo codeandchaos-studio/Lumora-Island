@@ -72,6 +72,39 @@ impl Default for NoteItem {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct NotificationHistoryItem {
+    pub id: u64,
+    pub app_name: String,
+    pub title: String,
+    pub body: String,
+    pub time_label: String,
+    pub timestamp_unix: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrayAppSnapshot {
+    pub id: String,
+    pub name: String,
+    pub exe_path: String,
+    pub status: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuntimeTelemetry {
+    pub wifi_ssid: String,
+    pub wifi_signal: u8,
+    pub down_bps: u64,
+    pub up_bps: u64,
+    pub mic_active: bool,
+    pub cam_active: bool,
+    pub tray_apps: Vec<TrayAppSnapshot>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ScreenTimeStore {
     pub date_key: String,
     pub today_seconds: BTreeMap<String, u64>,
@@ -86,6 +119,7 @@ pub struct LumoraUserData {
     pub clipboard_items: Vec<ClipboardItem>,
     pub shelf_items: Vec<ShelfItem>,
     pub notes: Vec<NoteItem>,
+    pub notifications: Vec<NotificationHistoryItem>,
     pub screen_time: ScreenTimeStore,
     pub custom_avatar_file: Option<String>,
     #[serde(flatten)]
@@ -100,6 +134,7 @@ impl Default for LumoraUserData {
             clipboard_items: Vec::new(),
             shelf_items: Vec::new(),
             notes: Vec::new(),
+            notifications: Vec::new(),
             screen_time: ScreenTimeStore::default(),
             custom_avatar_file: None,
             extra: BTreeMap::new(),
@@ -125,6 +160,9 @@ impl LumoraUserData {
         }
         if self.notes.len() > 40 {
             self.notes.truncate(40);
+        }
+        if self.notifications.len() > 30 {
+            self.notifications.truncate(30);
         }
         self
     }
