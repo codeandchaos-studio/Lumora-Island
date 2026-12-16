@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod bluetooth;
+pub mod calendar;
 pub mod input;
 pub mod media;
 pub mod notifications;
@@ -25,6 +26,7 @@ pub fn start_all_watchers(hwnd: HWND) {
     system::spawn();
     bluetooth::spawn();
     notifications::spawn();
+    calendar::spawn();
     input::spawn();
 }
 

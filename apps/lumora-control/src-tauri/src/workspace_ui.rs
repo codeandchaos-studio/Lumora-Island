@@ -1,7 +1,36 @@
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 
-use crate::{Action, ControlState, ControlUi, HitBox, c};
+use crate::{Action, ControlState, ControlUi, EditingField, HitBox, c};
+
+unsafe fn draw_input_box(
+    ui: &ControlUi,
+    st: &mut ControlState,
+    rect: D2D_RECT_F,
+    active: bool,
+    draft: &str,
+    placeholder: &str,
+    focus_action: Action,
+) {
+    st.hits.push(HitBox { rect, action: focus_action });
+    if let (Ok(bg), Ok(bd)) = (
+        ui.rt.CreateSolidColorBrush(&c(0x070B13, 1.0), None),
+        ui.rt.CreateSolidColorBrush(&c(if active { 0x22D3EE } else { 0x334155 }, 0.95), None),
+    ) {
+        let rr = D2D1_ROUNDED_RECT { rect, radiusX: 8.0, radiusY: 8.0 };
+        ui.rt.FillRoundedRectangle(&rr, &bg);
+        ui.rt.DrawRoundedRectangle(&rr, &bd, if active { 1.5 } else { 1.0 }, None);
+    }
+    let label = if draft.is_empty() && !active {
+        placeholder.to_string()
+    } else if active {
+        format!("{draft}|")
+    } else {
+        draft.to_string()
+    };
+    let col = if draft.is_empty() && !active { c(0x64748B, 1.0) } else { c(0xF1F5F9, 1.0) };
+    ui.draw_text("Segoe UI Variable Text", &label, D2D_RECT_F { left: rect.left + 12.0, right: rect.right - 12.0, ..rect }, 12.2, 0, 0, col);
+}
 
 pub unsafe fn draw_workspace_tab(
     ui: &ControlUi,
@@ -18,24 +47,15 @@ pub unsafe fn draw_workspace_tab(
     ui.draw_card(c_focus, "Focus Checklist (Synced Live with Notch Focus Tab)");
 
     let input_rc = D2D_RECT_F { left: cx + 18.0, top: y + 44.0, right: cx + cw - 150.0, bottom: y + 78.0 };
-    st.hits.push(HitBox { rect: input_rc, action: Action::FocusTaskInput });
-    if let (Ok(bg), Ok(bd)) = (
-        ui.rt.CreateSolidColorBrush(&c(0x070B13, 1.0), None),
-        ui.rt.CreateSolidColorBrush(&c(if st.editing_task { 0x22D3EE } else { 0x334155 }, 0.95), None),
-    ) {
-        let rr = D2D1_ROUNDED_RECT { rect: input_rc, radiusX: 8.0, radiusY: 8.0 };
-        ui.rt.FillRoundedRectangle(&rr, &bg);
-        ui.rt.DrawRoundedRectangle(&rr, &bd, if st.editing_task { 1.5 } else { 1.0 }, None);
-    }
-    let draft_lbl = if st.task_draft.is_empty() && !st.editing_task {
-        "Click here and type a task (e.g. Finish release review)...".to_string()
-    } else if st.editing_task {
-        format!("{}|", st.task_draft)
-    } else {
-        st.task_draft.clone()
-    };
-    let draft_col = if st.task_draft.is_empty() && !st.editing_task { c(0x64748B, 1.0) } else { c(0xF1F5F9, 1.0) };
-    ui.draw_text("Segoe UI Variable Text", &draft_lbl, D2D_RECT_F { left: input_rc.left + 12.0, right: input_rc.right - 12.0, ..input_rc }, 12.5, 0, 0, draft_col);
+    draw_input_box(
+        ui,
+        st,
+        input_rc,
+        st.editing == EditingField::Task,
+        &st.task_draft.clone(),
+        "Click here and type a task (e.g. Finish release review)...",
+        Action::FocusTaskInput,
+    );
 
     let add_rc = D2D_RECT_F { left: cx + cw - 138.0, top: y + 44.0, right: cx + cw - 18.0, bottom: y + 78.0 };
     let h_add = st.hovered_idx == Some(st.hits.len());
@@ -149,7 +169,145 @@ pub unsafe fn draw_workspace_tab(
         }
     }
 
-    y + shelf_h + 16.0
+    y += shelf_h + 16.0;
+
+    // 4. Smart Reminders (Natural Language) Card
+    let rems = st.user_data.reminders.clone();
+    let vis_rems = rems.len().min(5);
+    let rem_h = 112.0 + (vis_rems.max(1) as f32) * 34.0;
+    let c_rem = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + rem_h };
+    ui.draw_card(c_rem, "Smart Reminders (Natural Language Time Parser)");
+
+    let rem_rc = D2D_RECT_F { left: cx + 18.0, top: y + 44.0, right: cx + cw - 158.0, bottom: y + 78.0 };
+    draw_input_box(
+        ui,
+        st,
+        rem_rc,
+        st.editing == EditingField::Reminder,
+        &st.rem_draft.clone(),
+        "Try: call mom at 6 pm  or  standup tomorrow at 9:30 am...",
+        Action::FocusReminderInput,
+    );
+    let add_rem_rc = D2D_RECT_F { left: cx + cw - 146.0, top: y + 44.0, right: cx + cw - 18.0, bottom: y + 78.0 };
+    let h_ar = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: add_rem_rc, action: Action::AddReminder });
+    ui.draw_btn(add_rem_rc, "Add Reminder", true, h_ar);
+
+    if rems.is_empty() {
+        ui.draw_text("Segoe UI Variable Text", "No reminders scheduled. Times like '6 pm' or 'in 20m' are detected automatically.", D2D_RECT_F { left: cx + 18.0, top: y + 92.0, right: cx + cw - 18.0, bottom: y + 122.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+    } else {
+        for (i, rem) in rems.iter().take(5).enumerate() {
+            let ry = y + 90.0 + (i as f32) * 34.0;
+            let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 102.0, bottom: ry + 28.0 };
+            st.hits.push(HitBox { rect: row_rc, action: Action::ToggleReminder(rem.id) });
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+                ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
+            }
+            let mark = if rem.completed { "[x]" } else { "[ ]" };
+            let tcol = if rem.completed { c(0x64748B, 1.0) } else { c(0xF1F5F9, 1.0) };
+            let line = if rem.due_label.is_empty() {
+                format!("{mark}  {}", rem.text)
+            } else {
+                format!("{mark}  {}   ({})", rem.text, rem.due_label)
+            };
+            ui.draw_text("Segoe UI Variable Text", &line, D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 8.0, ..row_rc }, 12.0, 1, 0, tcol);
+
+            let del_rc = D2D_RECT_F { left: cx + cw - 94.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
+            let h_del = st.hovered_idx == Some(st.hits.len());
+            st.hits.push(HitBox { rect: del_rc, action: Action::DeleteReminder(rem.id) });
+            ui.draw_btn(del_rc, "Delete", false, h_del);
+        }
+    }
+    y += rem_h + 16.0;
+
+    // 5. Auto-Saved Quick Notes Card
+    let qnotes = st.user_data.scratch_notes.clone();
+    let vis_qn = qnotes.len().min(4);
+    let qn_h = 112.0 + (vis_qn.max(1) as f32) * 34.0;
+    let c_qn = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + qn_h };
+    ui.draw_card(c_qn, "Quick Notes (Auto-Saved & Ready in Notch)");
+
+    let qn_rc = D2D_RECT_F { left: cx + 18.0, top: y + 44.0, right: cx + cw - 150.0, bottom: y + 78.0 };
+    draw_input_box(
+        ui,
+        st,
+        qn_rc,
+        st.editing == EditingField::QuickNote,
+        &st.note_draft.clone(),
+        "Jot a quick note, snippet, or scratch thought...",
+        Action::FocusQuickNoteInput,
+    );
+    let add_qn_rc = D2D_RECT_F { left: cx + cw - 138.0, top: y + 44.0, right: cx + cw - 18.0, bottom: y + 78.0 };
+    let h_aqn = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: add_qn_rc, action: Action::AddQuickNote });
+    ui.draw_btn(add_qn_rc, "Save Note", true, h_aqn);
+
+    if qnotes.is_empty() {
+        ui.draw_text("Segoe UI Variable Text", "No quick notes saved yet.", D2D_RECT_F { left: cx + 18.0, top: y + 92.0, right: cx + cw - 18.0, bottom: y + 122.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+    } else {
+        for (i, qn) in qnotes.iter().take(4).enumerate() {
+            let ry = y + 90.0 + (i as f32) * 34.0;
+            let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 102.0, bottom: ry + 28.0 };
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+                ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
+            }
+            ui.draw_text("Segoe UI Variable Text", &qn.body, D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 8.0, ..row_rc }, 12.0, 0, 0, c(0xE2E8F0, 1.0));
+
+            let del_rc = D2D_RECT_F { left: cx + cw - 94.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
+            let h_del = st.hovered_idx == Some(st.hits.len());
+            st.hits.push(HitBox { rect: del_rc, action: Action::DeleteQuickNote(qn.id) });
+            ui.draw_btn(del_rc, "Delete", false, h_del);
+        }
+    }
+    y += qn_h + 16.0;
+
+    // 6. Private Calendar (.ics Feed) Card
+    let events = st.user_data.calendar_events.clone();
+    let vis_ev = events.len().min(4);
+    let cal_h = 166.0 + (vis_ev.max(1) as f32) * 34.0;
+    let c_cal = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + cal_h };
+    ui.draw_card(c_cal, "Private Calendar (.ics Feed)");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Enable .ics Calendar Agenda", "Fetch upcoming events directly from a local read-only .ics URL", st.settings.calendar_enabled, "calendar_enabled");
+
+    let ics_rc = D2D_RECT_F { left: cx + 18.0, top: y + 90.0, right: cx + cw - 150.0, bottom: y + 124.0 };
+    draw_input_box(
+        ui,
+        st,
+        ics_rc,
+        st.editing == EditingField::CalendarUrl,
+        &st.ics_draft.clone(),
+        "https://calendar.google.com/calendar/ical/.../basic.ics",
+        Action::FocusCalendarUrlInput,
+    );
+    let sync_rc = D2D_RECT_F { left: cx + cw - 138.0, top: y + 90.0, right: cx + cw - 18.0, bottom: y + 124.0 };
+    let h_sy = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: sync_rc, action: Action::SyncCalendarIcs });
+    ui.draw_btn(sync_rc, "Save & Sync", true, h_sy);
+
+    let cal_hint = if !st.ics_status.is_empty() {
+        st.ics_status.clone()
+    } else if events.is_empty() {
+        "Paste your private iCal / Outlook / Google .ics link above and press Save & Sync.".to_string()
+    } else {
+        format!("Showing {} upcoming calendar event(s):", events.len().min(4))
+    };
+    ui.draw_text("Segoe UI Variable Text", &cal_hint, D2D_RECT_F { left: cx + 18.0, top: y + 130.0, right: cx + cw - 18.0, bottom: y + 150.0 }, 11.5, 0, 0, c(0x7DD3FC, 0.95));
+
+    for (i, ev) in events.iter().take(4).enumerate() {
+        let ry = y + 156.0 + (i as f32) * 34.0;
+        let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
+        if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+            ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
+        }
+        let line = if ev.location.is_empty() {
+            format!("{}  -  {}", ev.time_label, ev.summary)
+        } else {
+            format!("{}  -  {} ({})", ev.time_label, ev.summary, ev.location)
+        };
+        ui.draw_text("Segoe UI Variable Text", &line, D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 10.0, ..row_rc }, 11.8, 0, 0, c(0xE2E8F0, 1.0));
+    }
+
+    y + cal_h + 16.0
 }
 
 pub unsafe fn draw_notifications_tab(
@@ -267,6 +425,66 @@ pub unsafe fn draw_tools_tab(
         let h_p = st.hovered_idx == Some(st.hits.len());
         st.hits.push(HitBox { rect: p_rc, action: Action::TogglePinnedTrayApp(i) });
         ui.draw_btn(p_rc, if pinned { "In Notch" } else { "Hidden" }, pinned, h_p);
+    }
+
+    y + c2_h + 16.0
+}
+
+pub unsafe fn draw_dock_tab(
+    ui: &ControlUi,
+    st: &mut ControlState,
+    cx: f32,
+    mut y: f32,
+    cw: f32,
+) -> f32 {
+    let s = &st.settings;
+    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 324.0 };
+    ui.draw_card(c1, "Bottom Glass Dock & Taskbar Integration");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Enable Bottom Glass Dock", "Show floating macOS-style sapphire glass dock at bottom center", s.dock_enabled, "dock_enabled");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 86.0, cw - 36.0, "Replace Windows Taskbar", "Hide native taskbar when active; auto-restores cleanly on off or exit", s.dock_replace_taskbar, "dock_replace_taskbar");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 132.0, cw - 36.0, "Auto-Hide Dock", "Slide dock below the bottom bezel until cursor approaches", s.dock_auto_hide, "dock_auto_hide");
+
+    ui.draw_slider(&mut st.hits, cx + 18.0, y + 184.0, cw - 36.0, "Dock Icon Size", &format!("{:.0} px", s.dock_size), s.dock_size, 36.0, 68.0, "dock_size");
+    ui.draw_slider(&mut st.hits, cx + 18.0, y + 234.0, cw - 36.0, "Hover Magnification", &format!("{:.2}x", s.dock_magnification), s.dock_magnification, 1.0, 1.75, "dock_magnification");
+
+    let rst_tb_rc = D2D_RECT_F { left: cx + 18.0, top: y + 280.0, right: cx + 248.0, bottom: y + 312.0 };
+    let h_tb = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: rst_tb_rc, action: Action::RestoreWindowsTaskbar });
+    ui.draw_btn(rst_tb_rc, "Restore Windows Taskbar Now", false, h_tb);
+    y += 340.0;
+
+    let apps = st.settings.dock_pinned_apps.clone();
+    let vis_apps = apps.len().min(10);
+    let c2_h = 98.0 + (vis_apps.max(1) as f32) * 34.0;
+    let c2 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + c2_h };
+    ui.draw_card(c2, &format!("Pinned Dock Apps ({})", apps.len()));
+
+    let add_rc = D2D_RECT_F { left: cx + cw - 278.0, top: y + 12.0, right: cx + cw - 150.0, bottom: y + 38.0 };
+    let h_add = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: add_rc, action: Action::AddDockApp });
+    ui.draw_btn(add_rc, "Add App (.exe)...", true, h_add);
+
+    let def_rc = D2D_RECT_F { left: cx + cw - 142.0, top: y + 12.0, right: cx + cw - 18.0, bottom: y + 38.0 };
+    let h_def = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: def_rc, action: Action::ResetDockApps });
+    ui.draw_btn(def_rc, "Reset Defaults", false, h_def);
+
+    if apps.is_empty() {
+        ui.draw_text("Segoe UI Variable Text", "No apps pinned yet. Click Add App above or Reset Defaults.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+    } else {
+        for (i, app) in apps.iter().take(10).enumerate() {
+            let ry = y + 50.0 + (i as f32) * 34.0;
+            let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 102.0, bottom: ry + 28.0 };
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+                ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
+            }
+            ui.draw_text("Segoe UI Variable Text", &format!("{}   ({})", app.name, app.target), D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 8.0, ..row_rc }, 11.8, 1, 0, c(0xE2E8F0, 1.0));
+
+            let rm_rc = D2D_RECT_F { left: cx + cw - 94.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
+            let h_rm = st.hovered_idx == Some(st.hits.len());
+            st.hits.push(HitBox { rect: rm_rc, action: Action::RemoveDockApp(i) });
+            ui.draw_btn(rm_rc, "Remove", false, h_rm);
+        }
     }
 
     y + c2_h + 16.0

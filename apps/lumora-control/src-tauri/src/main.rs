@@ -11,10 +11,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lumora_core::{
     AVATARS, AccentMode, AnimationStyle, AvatarGroup, BackdropMaterial, CONTROL_MUTEX_NAME,
-    ClockFormat, ContourBorderMode, EdgeLightMode, LumoraUserData, NoteItem,
+    ClockFormat, ContourBorderMode, DockPinnedApp, EdgeLightMode, LumoraUserData, NoteItem,
     NotificationHistoryItem, OFFICIAL_WEBSITE_URL, PRODUCT_TAGLINE, PRODUCT_VERSION, Position,
-    ProgressStyle, RgbaColor, RuntimeTelemetry, STUDIO_NAME, STUDIO_TAGLINE, Settings, ShapeStyle,
-    ShelfItem, SpectrumStyle, THEME_PALETTES, ipc, storage, updater,
+    ProgressStyle, QuickNote, RgbaColor, RuntimeTelemetry, STUDIO_NAME, STUDIO_TAGLINE, Settings,
+    ShapeStyle, ShelfItem, SpectrumStyle, THEME_PALETTES, calendar, ipc, reminders, storage,
+    updater,
 };
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{Interface, PCWSTR};
@@ -91,12 +92,23 @@ pub(crate) enum NavTab {
     Workspace = 1,
     Notifications = 2,
     Tools = 3,
-    Identity = 4,
-    Geometry = 5,
-    Themes = 6,
-    Motion = 7,
-    Modules = 8,
-    About = 9,
+    Dock = 4,
+    Identity = 5,
+    Geometry = 6,
+    Themes = 7,
+    Motion = 8,
+    Modules = 9,
+    About = 10,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditingField {
+    None,
+    Name,
+    Task,
+    Reminder,
+    QuickNote,
+    CalendarUrl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -132,6 +144,19 @@ pub(crate) enum Action {
     AddTask,
     ToggleTask(u64),
     DeleteTask(u64),
+    FocusReminderInput,
+    AddReminder,
+    ToggleReminder(u64),
+    DeleteReminder(u64),
+    FocusQuickNoteInput,
+    AddQuickNote,
+    DeleteQuickNote(u64),
+    FocusCalendarUrlInput,
+    SyncCalendarIcs,
+    RestoreWindowsTaskbar,
+    AddDockApp,
+    RemoveDockApp(usize),
+    ResetDockApps,
     ToggleClearPinned,
     ClearControlClipboard,
     PinControlClip(u64),
@@ -171,9 +196,12 @@ pub(crate) struct ControlState {
     pub(crate) overlay_online: bool,
     pub(crate) portable: bool,
     pub(crate) avatar_filter: u8,
-    pub(crate) editing_name: bool,
-    pub(crate) editing_task: bool,
+    pub(crate) editing: EditingField,
     pub(crate) task_draft: String,
+    pub(crate) rem_draft: String,
+    pub(crate) note_draft: String,
+    pub(crate) ics_draft: String,
+    pub(crate) ics_status: String,
     pub(crate) clear_include_pinned: bool,
     pub(crate) update_status: String,
     pub(crate) pending_update: Option<updater::ReleaseUpdateInfo>,
@@ -883,6 +911,7 @@ impl ControlUi {
                 (NavTab::Workspace, "Workspace Hub"),
                 (NavTab::Notifications, "Notifications"),
                 (NavTab::Tools, "Tray & Tools"),
+                (NavTab::Dock, "Glass Dock"),
                 (NavTab::Identity, "Identity & Avatar"),
                 (NavTab::Geometry, "Position & Shape"),
                 (NavTab::Themes, "Themes & Material"),
@@ -891,8 +920,8 @@ impl ControlUi {
                 (NavTab::About, "About"),
             ];
             for (idx, (t, lbl)) in tabs.iter().enumerate() {
-                let y = 90.0 + (idx as f32) * 39.0;
-                let rc = D2D_RECT_F { left: 14.0, top: y, right: SIDE_W - 14.0, bottom: y + 36.0 };
+                let y = 88.0 + (idx as f32) * 36.0;
+                let rc = D2D_RECT_F { left: 14.0, top: y, right: SIDE_W - 14.0, bottom: y + 33.0 };
                 let active = st.tab == *t;
                 st.hits.push(HitBox { rect: rc, action: Action::SelectTab(*t) });
                 if active {
@@ -906,7 +935,7 @@ impl ControlUi {
                         self.rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
                         self.rt.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: rc.right - 14.0, top: y + 15.0, right: rc.right - 8.0, bottom: y + 21.0 },
+                                rect: D2D_RECT_F { left: rc.right - 14.0, top: y + 13.5, right: rc.right - 8.0, bottom: y + 19.5 },
                                 radiusX: 2.0,
                                 radiusY: 2.0,
                             },
@@ -917,8 +946,8 @@ impl ControlUi {
                 self.draw_text(
                     "Segoe UI Variable Text",
                     lbl,
-                    D2D_RECT_F { left: 26.0, top: y, right: SIDE_W - 26.0, bottom: y + 36.0 },
-                    13.0,
+                    D2D_RECT_F { left: 26.0, top: y, right: SIDE_W - 26.0, bottom: y + 33.0 },
+                    12.8,
                     if active { 2 } else { 1 },
                     0,
                     c(if active { 0xF1F5F9 } else { 0x94A3B8 }, 1.0),
@@ -966,14 +995,15 @@ impl ControlUi {
             // Topbar
             let (page_title, page_desc) = match st.tab {
                 NavTab::Overview => ("LUMORA ISLAND", PRODUCT_TAGLINE),
-                NavTab::Workspace => ("Workspace Hub", "Manage Focus tasks, Clipboard history, and File Shelf synced live with the notch"),
+                NavTab::Workspace => ("Workspace Hub", "Focus checklist, reminders, quick notes, calendar feed, clipboard, and shelf"),
                 NavTab::Notifications => ("Notifications", "Built-in notch alerts and saved notification history"),
                 NavTab::Tools => ("Tray & Quick Tools", "Hidden background tray mirror and one-click Windows utilities"),
+                NavTab::Dock => ("Glass Dock", "Optional floating macOS-style dock, hover magnification, and taskbar mode"),
                 NavTab::Identity => ("Identity & Avatar", "Display name, companion faces, custom portrait, and halo ring"),
                 NavTab::Geometry => ("Position & Shape", "Screen anchor, target monitor, offsets, and silhouette"),
                 NavTab::Themes => ("Themes & Material", "Lumora palettes, edge lighting, opacity, bloom, and backdrop"),
-                NavTab::Motion => ("Motion & Audio", "Spring physics, refresh pacing, and spectrum visualizers"),
-                NavTab::Modules => ("Modules & Rules", "Module order, automation rules, hotkeys, and saved data"),
+                NavTab::Motion => ("Motion & Audio", "Spring physics, synced LRC lyrics, inline volume, and spectrum visualizers"),
+                NavTab::Modules => ("Modules & Rules", "Module order, quick hardware controls, launcher recents, hotkeys, and data"),
                 NavTab::About => ("About Lumora Island", PRODUCT_TAGLINE),
             };
             self.draw_text("Bahnschrift", page_title, D2D_RECT_F { left: SIDE_W + 28.0, top: 16.0, right: WIN_W - 230.0, bottom: 42.0 }, 20.0, 2, 0, c(0xF1F5F9, 1.0));
@@ -1013,26 +1043,27 @@ impl ControlUi {
                     self.draw_preview_stage(cx, y, cw, s);
                     y += 140.0;
 
-                    let card_l = D2D_RECT_F { left: cx, top: y, right: cx + cw * 0.49, bottom: y + 196.0 };
-                    let card_r = D2D_RECT_F { left: cx + cw * 0.51, top: y, right: cx + cw, bottom: y + 196.0 };
+                    let card_l = D2D_RECT_F { left: cx, top: y, right: cx + cw * 0.49, bottom: y + 240.0 };
+                    let card_r = D2D_RECT_F { left: cx + cw * 0.51, top: y, right: cx + cw, bottom: y + 240.0 };
                     self.draw_card(card_l, "Island Engine");
                     let lw = card_l.right - card_l.left - 36.0;
                     self.draw_toggle(&mut st.hits, card_l.left + 18.0, y + 42.0, lw, "Enable Lumora Island", "Display floating notch on screen", s.enabled, "enabled");
-                    self.draw_toggle(&mut st.hits, card_l.left + 18.0, y + 92.0, lw, "Launch at Sign-In", "Start automatically with Windows", s.launch_at_startup, "launch_at_startup");
-                    self.draw_toggle(&mut st.hits, card_l.left + 18.0, y + 142.0, lw, "Auto-Hide Fullscreen", "Hide during fullscreen games & video", s.auto_hide_fullscreen, "auto_hide_fullscreen");
+                    self.draw_toggle(&mut st.hits, card_l.left + 18.0, y + 88.0, lw, "Launch at Sign-In", "Start automatically with Windows", s.launch_at_startup, "launch_at_startup");
+                    self.draw_toggle(&mut st.hits, card_l.left + 18.0, y + 134.0, lw, "Auto-Hide Fullscreen", "Hide during fullscreen games & video", s.auto_hide_fullscreen, "auto_hide_fullscreen");
+                    self.draw_toggle(&mut st.hits, card_l.left + 18.0, y + 180.0, lw, "Auto-Slim Maximized", "Flatten into slim bar when active window maximizes", s.auto_slim_maximized, "auto_slim_maximized");
 
                     self.draw_card(card_r, "Runtime & Actions");
                     self.draw_text("Segoe UI Variable Text", if st.portable { "Mode: Standalone Portable" } else { "Mode: Installed Desktop" }, D2D_RECT_F { left: card_r.left + 18.0, top: y + 44.0, right: card_r.right - 18.0, bottom: y + 68.0 }, 12.5, 1, 0, c(0x22D3EE, 1.0));
-                    let r_btn = D2D_RECT_F { left: card_r.left + 18.0, top: y + 84.0, right: card_r.right - 18.0, bottom: y + 120.0 };
+                    let r_btn = D2D_RECT_F { left: card_r.left + 18.0, top: y + 88.0, right: card_r.right - 18.0, bottom: y + 126.0 };
                     let h1 = st.hovered_idx == Some(st.hits.len());
                     st.hits.push(HitBox { rect: r_btn, action: Action::RestartOverlay });
                     self.draw_btn(r_btn, "Restart Notch Engine", true, h1);
 
-                    let d_btn = D2D_RECT_F { left: card_r.left + 18.0, top: y + 132.0, right: card_r.right - 18.0, bottom: y + 168.0 };
+                    let d_btn = D2D_RECT_F { left: card_r.left + 18.0, top: y + 140.0, right: card_r.right - 18.0, bottom: y + 178.0 };
                     let h2 = st.hovered_idx == Some(st.hits.len());
                     st.hits.push(HitBox { rect: d_btn, action: Action::ResetDefaults });
                     self.draw_btn(d_btn, "Reset Factory Defaults", false, h2);
-                    y += 212.0;
+                    y += 256.0;
 
                     let live_card = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 104.0 };
                     self.draw_card(live_card, "Live Hardware, Network & System Shortcuts");
@@ -1066,6 +1097,9 @@ impl ControlUi {
                 NavTab::Tools => {
                     y = crate::workspace_ui::draw_tools_tab(self, st, cx, y, cw);
                 }
+                NavTab::Dock => {
+                    y = crate::workspace_ui::draw_dock_tab(self, st, cx, y, cw);
+                }
                 NavTab::Identity => {
                     self.draw_preview_stage(cx, y, cw, s);
                     y += 140.0;
@@ -1079,13 +1113,13 @@ impl ControlUi {
                     st.hits.push(HitBox { rect: name_rc, action: Action::FocusNameInput });
                     if let (Ok(bg), Ok(bd)) = (
                         self.rt.CreateSolidColorBrush(&c(0x070B13, 1.0), None),
-                        self.rt.CreateSolidColorBrush(&c(if st.editing_name { 0x22D3EE } else { 0x334155 }, 0.9), None),
+                        self.rt.CreateSolidColorBrush(&c(if st.editing == EditingField::Name { 0x22D3EE } else { 0x334155 }, 0.9), None),
                     ) {
                         let rr = D2D1_ROUNDED_RECT { rect: name_rc, radiusX: 8.0, radiusY: 8.0 };
                         self.rt.FillRoundedRectangle(&rr, &bg);
-                        self.rt.DrawRoundedRectangle(&rr, &bd, if st.editing_name { 1.5 } else { 1.0 }, None);
+                        self.rt.DrawRoundedRectangle(&rr, &bd, if st.editing == EditingField::Name { 1.5 } else { 1.0 }, None);
                     }
-                    let name_disp = if st.editing_name {
+                    let name_disp = if st.editing == EditingField::Name {
                         format!("{}|", s.display_name)
                     } else {
                         s.display_name.clone()
@@ -1308,8 +1342,8 @@ impl ControlUi {
                     ]);
                     y += 256.0;
 
-                    let c2 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 230.0 };
-                    self.draw_card(c2, "Media Scrubber & Audio Spectrum");
+                    let c2 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 318.0 };
+                    self.draw_card(c2, "Media Scrubber, Synced Lyrics & Audio Spectrum");
                     self.draw_chip_group(&mut st.hits, cx + 18.0, y + 44.0, cw - 36.0, "Progress Scrubber Style", &[
                         ("Slim", s.progress_style == ProgressStyle::Slim, Action::SetProgressStyle(ProgressStyle::Slim)),
                         ("Wavy", s.progress_style == ProgressStyle::Wavy, Action::SetProgressStyle(ProgressStyle::Wavy)),
@@ -1323,10 +1357,12 @@ impl ControlUi {
                         ("LED", s.spectrum_style == SpectrumStyle::Led, Action::SetSpectrumStyle(SpectrumStyle::Led)),
                     ]);
                     self.draw_toggle(&mut st.hits, cx + 18.0, y + 174.0, cw - 36.0, "Clock in Collapsed Media Pill", "Show time alongside active media title", s.media_pill_clock, "media_pill_clock");
-                    y += 246.0;
+                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 218.0, cw - 36.0, "Live Synced Lyrics (LRC)", "Fetch and highlight time-synced lyrics on the media card", s.synced_lyrics_enabled, "synced_lyrics_enabled");
+                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 262.0, cw - 36.0, "Inline Media Volume Slider", "Adjust system audio level directly inside the expanded media card", s.inline_media_volume, "inline_media_volume");
+                    y += 334.0;
                 }
                 NavTab::Modules => {
-                    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 672.0 };
+                    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 756.0 };
                     self.draw_card(c1, "Active Windows Modules & Automation");
                     let mods: &[(&str, &str, bool, &'static str)] = &[
                         ("Media Player & Source Dock", "SMTC controls, artwork, and session switching", s.media, "media"),
@@ -1341,6 +1377,8 @@ impl ControlUi {
                         ("Screen-Share Privacy Shield", "Exclude private popups during screen capture", s.privacy_shield, "privacy_shield"),
                         ("Auto-Slim in Games", "Switch to thin Line shape during fullscreen games", s.auto_profile_games, "auto_profile_games"),
                         ("Hardware Telemetry & Screen Time", "Track CPU, RAM, Wi-Fi speed, and app time", s.hardware_monitor, "hardware_monitor"),
+                        ("Quick Hardware Controls", "Show Wi-Fi, Bluetooth, Night Light, and Brightness in System tab", s.quick_controls_enabled, "quick_controls_enabled"),
+                        ("Launcher 10 Recents (Ctrl+Alt+Space)", "Display 10 most recently launched apps on empty search", s.launcher_show_recents, "launcher_show_recents"),
                         ("Show Download Speed on Resting Pill", "Display live download speed next to the clock", s.show_speed_in_pill, "show_speed_in_pill"),
                         ("Mic & Camera Privacy Dots", "Bold Red Mic and Green Camera indicators when in use", s.privacy_dots, "privacy_dots"),
                         ("Check for Updates Automatically", "Notify in-app when a new release is published", s.auto_check_updates, "auto_check_updates"),
@@ -1348,7 +1386,7 @@ impl ControlUi {
                     for (i, (t, h, v, k)) in mods.iter().enumerate() {
                         self.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0 + (i as f32) * 41.5, cw - 36.0, t, h, *v, k);
                     }
-                    y += 688.0;
+                    y += 772.0;
 
                     let mod_count = s.module_order.len();
                     let order_h = 58.0 + (mod_count as f32) * 38.0;
@@ -1531,6 +1569,8 @@ fn apply_slider(st: &mut ControlState, key: &str, min: f32, max: f32, x_dip: f32
         "pill_opacity" => st.settings.pill_opacity = (val * 50.0).round() / 50.0,
         "accent_bloom" => st.settings.accent_bloom = (val * 10.0).round() / 10.0,
         "animation_speed" => st.settings.animation_speed = (val * 20.0).round() / 20.0,
+        "dock_size" => st.settings.dock_size = val.round(),
+        "dock_magnification" => st.settings.dock_magnification = (val * 20.0).round() / 20.0,
         _ => {}
     }
 }
@@ -1555,8 +1595,7 @@ fn apply_action(
         Action::SelectTab(t) => {
             st.tab = t;
             st.scroll_y = 0.0;
-            st.editing_name = false;
-            st.editing_task = false;
+            st.editing = EditingField::None;
         }
         Action::ToggleNotchVisibility => ipc::signal_toggle_visibility(),
         Action::RestartOverlay => {
@@ -1613,6 +1652,28 @@ fn apply_action(
                 "drag_to_wake_shelf" => st.settings.drag_to_wake_shelf = !st.settings.drag_to_wake_shelf,
                 "privacy_shield" => st.settings.privacy_shield = !st.settings.privacy_shield,
                 "auto_profile_games" => st.settings.auto_profile_games = !st.settings.auto_profile_games,
+                "auto_slim_maximized" => st.settings.auto_slim_maximized = !st.settings.auto_slim_maximized,
+                "synced_lyrics_enabled" => st.settings.synced_lyrics_enabled = !st.settings.synced_lyrics_enabled,
+                "inline_media_volume" => st.settings.inline_media_volume = !st.settings.inline_media_volume,
+                "quick_controls_enabled" => st.settings.quick_controls_enabled = !st.settings.quick_controls_enabled,
+                "calendar_enabled" => st.settings.calendar_enabled = !st.settings.calendar_enabled,
+                "launcher_show_recents" => st.settings.launcher_show_recents = !st.settings.launcher_show_recents,
+                "dock_enabled" => {
+                    st.settings.dock_enabled = !st.settings.dock_enabled;
+                    if !st.settings.dock_enabled {
+                        st.settings.dock_replace_taskbar = false;
+                        lumora_overlay::restore_windows_taskbar();
+                    }
+                }
+                "dock_replace_taskbar" => {
+                    st.settings.dock_replace_taskbar = !st.settings.dock_replace_taskbar;
+                    if st.settings.dock_replace_taskbar {
+                        st.settings.dock_enabled = true;
+                    } else {
+                        lumora_overlay::restore_windows_taskbar();
+                    }
+                }
+                "dock_auto_hide" => st.settings.dock_auto_hide = !st.settings.dock_auto_hide,
                 "show_speed_in_pill" => st.settings.show_speed_in_pill = !st.settings.show_speed_in_pill,
                 "tray_dock_enabled" => st.settings.tray_dock_enabled = !st.settings.tray_dock_enabled,
                 "quick_actions_enabled" => st.settings.quick_actions_enabled = !st.settings.quick_actions_enabled,
@@ -1708,12 +1769,14 @@ fn apply_action(
             save = true;
         }
         Action::FocusNameInput => {
-            st.editing_name = !st.editing_name;
-            st.editing_task = false;
+            st.editing = if st.editing == EditingField::Name {
+                EditingField::None
+            } else {
+                EditingField::Name
+            };
         }
         Action::FocusTaskInput => {
-            st.editing_task = true;
-            st.editing_name = false;
+            st.editing = EditingField::Task;
         }
         Action::AddTask => {
             let txt = st.task_draft.trim().to_string();
@@ -1732,7 +1795,7 @@ fn apply_action(
                 let _ = storage::save_user_data(&d);
                 st.user_data = d;
                 st.task_draft.clear();
-                st.editing_task = false;
+                st.editing = EditingField::None;
             }
         }
         Action::ToggleTask(id) => {
@@ -1748,6 +1811,126 @@ fn apply_action(
             d.notes.retain(|n| n.id != id);
             let _ = storage::save_user_data(&d);
             st.user_data = d;
+        }
+        Action::FocusReminderInput => {
+            st.editing = EditingField::Reminder;
+        }
+        Action::AddReminder => {
+            let txt = st.rem_draft.trim().to_string();
+            if !txt.is_empty() {
+                let now_u = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                let tz = reminders::local_tz_offset_secs();
+                let item = reminders::parse_natural_reminder(&txt, now_u, tz);
+                let _ = storage::add_reminder_item(item);
+                st.user_data = storage::load_user_data();
+                st.rem_draft.clear();
+                st.editing = EditingField::None;
+            }
+        }
+        Action::ToggleReminder(id) => {
+            let _ = storage::toggle_reminder(id);
+            st.user_data = storage::load_user_data();
+        }
+        Action::DeleteReminder(id) => {
+            let _ = storage::delete_reminder(id);
+            st.user_data = storage::load_user_data();
+        }
+        Action::FocusQuickNoteInput => {
+            st.editing = EditingField::QuickNote;
+        }
+        Action::AddQuickNote => {
+            let txt = st.note_draft.trim().to_string();
+            if !txt.is_empty() {
+                let now_u = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                let title = txt.lines().next().unwrap_or("Quick Note").chars().take(42).collect();
+                let _ = storage::add_quick_note(QuickNote {
+                    id: now_u.saturating_mul(1000).saturating_add(st.user_data.scratch_notes.len() as u64 % 999),
+                    title,
+                    body: txt,
+                    updated_unix: now_u,
+                });
+                st.user_data = storage::load_user_data();
+                st.note_draft.clear();
+                st.editing = EditingField::None;
+            }
+        }
+        Action::DeleteQuickNote(id) => {
+            let _ = storage::delete_quick_note(id);
+            st.user_data = storage::load_user_data();
+        }
+        Action::FocusCalendarUrlInput => {
+            st.editing = EditingField::CalendarUrl;
+        }
+        Action::SyncCalendarIcs => {
+            let url = st.ics_draft.trim().to_string();
+            st.settings.calendar_ics_url = url.clone();
+            st.editing = EditingField::None;
+            save = true;
+            if url.is_empty() {
+                let mut d = storage::load_user_data();
+                d.calendar_events.clear();
+                let _ = storage::save_user_data(&d);
+                st.user_data = d;
+                st.ics_status = "Feed URL cleared.".to_string();
+            } else {
+                st.ics_status = "Syncing .ics calendar...".to_string();
+                let arc = Arc::clone(st_arc);
+                let hwnd_raw = hwnd.0 as isize;
+                std::thread::spawn(move || {
+                    let msg = match updater::fetch_https_text(&url) {
+                        Ok(raw) => {
+                            let now_u = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                            let tz = reminders::local_tz_offset_secs();
+                            let events = calendar::parse_ics_events(&raw, now_u, tz);
+                            let count = events.len();
+                            let mut d = storage::load_user_data();
+                            d.calendar_events = events;
+                            let _ = storage::save_user_data(&d);
+                            if let Ok(mut guard) = arc.lock() {
+                                guard.user_data = d;
+                            }
+                            format!("Synced {count} upcoming event(s).")
+                        }
+                        Err(e) => format!("Sync error: {e}"),
+                    };
+                    if let Ok(mut guard) = arc.lock() {
+                        guard.ics_status = msg;
+                    }
+                    unsafe {
+                        let _ = InvalidateRect(HWND(hwnd_raw as *mut std::ffi::c_void), None, false);
+                    }
+                });
+            }
+        }
+        Action::RestoreWindowsTaskbar => {
+            st.settings.dock_replace_taskbar = false;
+            lumora_overlay::restore_windows_taskbar();
+            save = true;
+        }
+        Action::AddDockApp => {
+            if let Some(src) = identity_ui::pick_any_file() {
+                let name = src
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("App")
+                    .to_string();
+                let target = src.to_string_lossy().to_string();
+                let id = name.to_ascii_lowercase().replace(' ', "-");
+                if !st.settings.dock_pinned_apps.iter().any(|a| a.target.eq_ignore_ascii_case(&target)) {
+                    st.settings.dock_pinned_apps.push(DockPinnedApp { id, name, target });
+                    save = true;
+                }
+            }
+        }
+        Action::RemoveDockApp(idx) => {
+            if idx < st.settings.dock_pinned_apps.len() {
+                st.settings.dock_pinned_apps.remove(idx);
+                save = true;
+            }
+        }
+        Action::ResetDockApps => {
+            st.settings.dock_pinned_apps = Settings::default().dock_pinned_apps;
+            save = true;
         }
         Action::ToggleClearPinned => {
             st.clear_include_pinned = !st.clear_include_pinned;
@@ -2049,43 +2232,88 @@ unsafe extern "system" fn control_wnd_proc(
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
             let mut st = ctx.state.lock().unwrap();
-            if st.editing_name {
-                if vk == VK_ESCAPE.0 || vk == VK_RETURN.0 {
-                    st.editing_name = false;
-                    let _ = storage::save_settings(&st.settings);
-                } else if vk == VK_BACK.0 {
-                    st.settings.display_name.pop();
-                    let _ = storage::save_settings(&st.settings);
+            match st.editing {
+                EditingField::Name => {
+                    if vk == VK_ESCAPE.0 || vk == VK_RETURN.0 {
+                        st.editing = EditingField::None;
+                        let _ = storage::save_settings(&st.settings);
+                    } else if vk == VK_BACK.0 {
+                        st.settings.display_name.pop();
+                        let _ = storage::save_settings(&st.settings);
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
                 }
-                let _ = InvalidateRect(hwnd, None, false);
-            } else if st.editing_task {
-                if vk == VK_ESCAPE.0 {
-                    st.editing_task = false;
-                } else if vk == VK_RETURN.0 {
-                    apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::AddTask, 0.0, D2D_RECT_F::default());
-                } else if vk == VK_BACK.0 {
-                    st.task_draft.pop();
+                EditingField::Task => {
+                    if vk == VK_ESCAPE.0 {
+                        st.editing = EditingField::None;
+                    } else if vk == VK_RETURN.0 {
+                        apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::AddTask, 0.0, D2D_RECT_F::default());
+                    } else if vk == VK_BACK.0 {
+                        st.task_draft.pop();
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                EditingField::Reminder => {
+                    if vk == VK_ESCAPE.0 {
+                        st.editing = EditingField::None;
+                    } else if vk == VK_RETURN.0 {
+                        apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::AddReminder, 0.0, D2D_RECT_F::default());
+                    } else if vk == VK_BACK.0 {
+                        st.rem_draft.pop();
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                EditingField::QuickNote => {
+                    if vk == VK_ESCAPE.0 {
+                        st.editing = EditingField::None;
+                    } else if vk == VK_RETURN.0 {
+                        apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::AddQuickNote, 0.0, D2D_RECT_F::default());
+                    } else if vk == VK_BACK.0 {
+                        st.note_draft.pop();
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                EditingField::CalendarUrl => {
+                    if vk == VK_ESCAPE.0 {
+                        st.editing = EditingField::None;
+                    } else if vk == VK_RETURN.0 {
+                        apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::SyncCalendarIcs, 0.0, D2D_RECT_F::default());
+                    } else if vk == VK_BACK.0 {
+                        st.ics_draft.pop();
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                EditingField::None => {}
             }
             LRESULT(0)
         }
         WM_CHAR => {
-            let ch = char::from_u32(wparam.0 as u32);
-            let mut st = ctx.state.lock().unwrap();
-            if st.editing_name {
-                if let Some(c) = ch {
-                    if !c.is_control() && st.settings.display_name.len() < 26 {
-                        st.settings.display_name.push(c);
-                        let _ = storage::save_settings(&st.settings);
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
-                }
-            } else if st.editing_task {
-                if let Some(c) = ch {
-                    if !c.is_control() && st.task_draft.len() < 64 {
-                        st.task_draft.push(c);
-                        let _ = InvalidateRect(hwnd, None, false);
+            if let Some(c) = char::from_u32(wparam.0 as u32) {
+                if !c.is_control() {
+                    let mut st = ctx.state.lock().unwrap();
+                    match st.editing {
+                        EditingField::Name if st.settings.display_name.len() < 26 => {
+                            st.settings.display_name.push(c);
+                            let _ = storage::save_settings(&st.settings);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::Task if st.task_draft.len() < 64 => {
+                            st.task_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::Reminder if st.rem_draft.len() < 96 => {
+                            st.rem_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::QuickNote if st.note_draft.len() < 120 => {
+                            st.note_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::CalendarUrl if st.ics_draft.len() < 240 => {
+                            st.ics_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -2126,9 +2354,8 @@ unsafe extern "system" fn control_wnd_proc(
             {
                 apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, act, x, rc);
                 let _ = InvalidateRect(hwnd, None, false);
-            } else if st.editing_name || st.editing_task {
-                st.editing_name = false;
-                st.editing_task = false;
+            } else if st.editing != EditingField::None {
+                st.editing = EditingField::None;
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -2292,6 +2519,7 @@ fn main() {
         );
 
         let user_data = storage::load_user_data();
+        let initial_ics = user_data.settings.calendar_ics_url.clone();
         let runtime = storage::load_runtime_telemetry();
         let state = Arc::new(Mutex::new(ControlState {
             tab: NavTab::Overview,
@@ -2308,9 +2536,12 @@ fn main() {
             overlay_online: ipc::is_overlay_running(),
             portable: storage::is_portable_mode(),
             avatar_filter: 0,
-            editing_name: false,
-            editing_task: false,
+            editing: EditingField::None,
             task_draft: String::new(),
+            rem_draft: String::new(),
+            note_draft: String::new(),
+            ics_draft: initial_ics,
+            ics_status: String::new(),
             clear_include_pinned: false,
             update_status: String::new(),
             pending_update: None,

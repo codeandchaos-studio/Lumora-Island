@@ -1,8 +1,10 @@
 pub mod avatars;
 pub mod brand;
+pub mod calendar;
 pub mod color;
 pub mod data;
 pub mod ipc;
+pub mod reminders;
 pub mod settings;
 pub mod storage;
 pub mod themes;
@@ -12,7 +14,8 @@ pub use avatars::{AVATARS, AvatarAsset, AvatarGroup, find_avatar};
 pub use brand::*;
 pub use color::RgbaColor;
 pub use data::{
-    ClipboardItem, LumoraUserData, NoteItem, NotificationHistoryItem, RuntimeTelemetry,
+    CalendarEventItem, ClipboardItem, DockPinnedApp, LumoraUserData, NoteItem,
+    NotificationHistoryItem, QuickNote, RecentLaunchItem, ReminderItem, RuntimeTelemetry,
     ScreenTimeStore, ShelfItem, TrayAppSnapshot,
 };
 pub use settings::*;
@@ -134,5 +137,23 @@ mod tests {
         assert!(!clean.module_order.iter().any(|m| m == "drop" || m == "weather"));
         assert_eq!(clean.module_order, vec!["overview", "clipboard", "shelf", "focus", "system"]);
         assert_eq!(clean.mic_dot_hex, "#EF4444");
+    }
+
+    #[test]
+    fn parses_natural_reminders_and_ics_calendar() {
+        let now = 1_700_000_000u64;
+        let r = reminders::parse_natural_reminder("call mom in 30m", now, 0);
+        assert_eq!(r.text, "call mom");
+        assert_eq!(r.due_unix, now + 1800);
+
+        let r2 = reminders::parse_natural_reminder("standup tomorrow at 9:30am", now, 0);
+        assert_eq!(r2.text, "standup");
+        assert!(r2.due_unix > now);
+
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:evt-1\r\nSUMMARY:Design Sync\r\nLOCATION:Meet\r\nDTSTART:20231114T230000Z\r\nDTEND:20231114T234500Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let events = calendar::parse_ics_events(ics, now, 0);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].summary, "Design Sync");
+        assert_eq!(events[0].location, "Meet");
     }
 }

@@ -7,7 +7,8 @@ use crate::brand::{
     PORTABLE_MARKER_NAME, SETTINGS_FILE_NAME, SHELF_DIR_NAME, STARTUP_REG_VALUE,
 };
 use crate::data::{
-    LumoraUserData, NotificationHistoryItem, RuntimeTelemetry,
+    LumoraUserData, NotificationHistoryItem, QuickNote, RecentLaunchItem, ReminderItem,
+    RuntimeTelemetry,
 };
 use crate::ipc;
 use crate::settings::Settings;
@@ -229,6 +230,60 @@ pub fn clear_notifications() -> Result<(), String> {
     let mut data = load_user_data();
     data.notifications.clear();
     save_user_data(&data)
+}
+
+pub fn add_reminder_item(item: ReminderItem) -> Result<(), String> {
+    let mut data = load_user_data();
+    data.reminders.insert(0, item);
+    save_user_data(&data)
+}
+
+pub fn toggle_reminder(id: u64) -> Result<(), String> {
+    let mut data = load_user_data();
+    if let Some(r) = data.reminders.iter_mut().find(|r| r.id == id) {
+        r.completed = !r.completed;
+    }
+    save_user_data(&data)
+}
+
+pub fn delete_reminder(id: u64) -> Result<(), String> {
+    let mut data = load_user_data();
+    data.reminders.retain(|r| r.id != id);
+    save_user_data(&data)
+}
+
+pub fn save_scratchpad_text(text: &str) -> Result<(), String> {
+    let mut data = load_user_data();
+    data.scratchpad_text = text.to_string();
+    save_user_data(&data)
+}
+
+pub fn add_quick_note(note: QuickNote) -> Result<(), String> {
+    let mut data = load_user_data();
+    data.scratch_notes.insert(0, note);
+    save_user_data(&data)
+}
+
+pub fn delete_quick_note(id: u64) -> Result<(), String> {
+    let mut data = load_user_data();
+    data.scratch_notes.retain(|n| n.id != id);
+    save_user_data(&data)
+}
+
+pub fn record_recent_launch(label: &str, target: &str, kind: &str, now_unix: u64) {
+    let mut data = load_user_data();
+    data.recent_launches.retain(|r| !r.target.eq_ignore_ascii_case(target));
+    data.recent_launches.insert(
+        0,
+        RecentLaunchItem {
+            label: label.to_string(),
+            target: target.to_string(),
+            kind: kind.to_string(),
+            last_used_unix: now_unix,
+        },
+    );
+    data.recent_launches.truncate(15);
+    let _ = save_user_data(&data);
 }
 
 pub fn save_runtime_telemetry(rt: &RuntimeTelemetry) {

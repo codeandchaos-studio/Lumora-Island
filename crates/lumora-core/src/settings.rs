@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::color::RgbaColor;
+use crate::data::DockPinnedApp;
 use crate::themes::{THEME_PALETTES, find_theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +195,7 @@ pub struct Settings {
     pub expand_on_hover: bool,
     pub unhide_on_hover: bool,
     pub auto_hide_fullscreen: bool,
+    pub auto_slim_maximized: bool,
     pub auto_hide_idle_seconds: u32,
     pub launch_at_startup: bool,
     pub hide_show_hotkey_enabled: bool,
@@ -224,6 +226,19 @@ pub struct Settings {
     pub quick_actions_enabled: bool,
     pub enabled_quick_tools: Vec<String>,
     pub pinned_tray_apps: Vec<String>,
+    // v3.0 Clean-Room Parity & Apple Glass Upgrades
+    pub synced_lyrics_enabled: bool,
+    pub inline_media_volume: bool,
+    pub quick_controls_enabled: bool,
+    pub calendar_enabled: bool,
+    pub calendar_ics_url: String,
+    pub launcher_show_recents: bool,
+    pub dock_enabled: bool,
+    pub dock_replace_taskbar: bool,
+    pub dock_auto_hide: bool,
+    pub dock_magnification: f32,
+    pub dock_size: f32,
+    pub dock_pinned_apps: Vec<DockPinnedApp>,
     pub auto_check_updates: bool,
     pub skipped_update_version: String,
 
@@ -309,6 +324,7 @@ impl Default for Settings {
             expand_on_hover: true,
             unhide_on_hover: false,
             auto_hide_fullscreen: true,
+            auto_slim_maximized: true,
             auto_hide_idle_seconds: 0,
             launch_at_startup: true,
             hide_show_hotkey_enabled: true,
@@ -353,6 +369,44 @@ impl Default for Settings {
                 "NVIDIA".to_string(),
                 "Security".to_string(),
             ],
+            synced_lyrics_enabled: true,
+            inline_media_volume: true,
+            quick_controls_enabled: true,
+            calendar_enabled: true,
+            calendar_ics_url: String::new(),
+            launcher_show_recents: true,
+            dock_enabled: false,
+            dock_replace_taskbar: false,
+            dock_auto_hide: false,
+            dock_magnification: 1.35,
+            dock_size: 46.0,
+            dock_pinned_apps: vec![
+                DockPinnedApp {
+                    id: "explorer".to_string(),
+                    name: "Files".to_string(),
+                    target: "explorer.exe".to_string(),
+                },
+                DockPinnedApp {
+                    id: "edge".to_string(),
+                    name: "Browser".to_string(),
+                    target: "msedge.exe".to_string(),
+                },
+                DockPinnedApp {
+                    id: "terminal".to_string(),
+                    name: "Terminal".to_string(),
+                    target: "wt.exe".to_string(),
+                },
+                DockPinnedApp {
+                    id: "settings".to_string(),
+                    name: "Settings".to_string(),
+                    target: "ms-settings:".to_string(),
+                },
+                DockPinnedApp {
+                    id: "taskmgr".to_string(),
+                    name: "Activity".to_string(),
+                    target: "taskmgr.exe".to_string(),
+                },
+            ],
             auto_check_updates: true,
             skipped_update_version: String::new(),
             extra: BTreeMap::new(),
@@ -363,6 +417,8 @@ impl Default for Settings {
 impl Settings {
     pub fn sanitized(mut self) -> Self {
         self.size_scale = self.size_scale.clamp(0.65, 2.0);
+        self.dock_magnification = self.dock_magnification.clamp(1.0, 1.8);
+        self.dock_size = self.dock_size.clamp(34.0, 68.0);
         self.offset_x = self.offset_x.clamp(-1200, 1200);
         self.offset_y = self.offset_y.clamp(-400, 800);
         self.offset_y_expanded = self.offset_y_expanded.clamp(-400, 800);

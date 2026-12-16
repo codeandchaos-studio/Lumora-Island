@@ -62,7 +62,7 @@ pub unsafe fn draw_expanded_v2(
     opacity: f32,
 ) {
     if state.command_bar.active {
-        draw_command_bar(r, rect, state, fg, sec, accent, settings, opacity);
+        draw_command_bar(r, rect, state, user_data, fg, sec, accent, settings, opacity);
         return;
     }
 
@@ -838,15 +838,43 @@ unsafe fn draw_focus(
             opacity,
         );
     } else if let (Ok(fmt), Ok(secb)) = (
-        r.text_format(&settings.font_family, 11.5, false, 0),
+        r.text_format(&settings.font_family, 10.6, false, 0),
         r.brush(sec, opacity),
     ) {
         r.draw_text(
-            "Pick a preset to start",
-            D2D_RECT_F { left: body.left, top: body.top + 54.0, right: body.left + left_w, bottom: body.top + 80.0 },
+            "Pick a preset to start timer",
+            D2D_RECT_F { left: body.left, top: body.top + 38.0, right: body.left + left_w, bottom: body.top + 56.0 },
             &fmt,
             &secb,
         );
+    }
+
+    // Upcoming Reminders & Calendar .ics Events (bottom left)
+    let upcoming_y = body.top + 84.0;
+    if let (Ok(rf), Ok(secb), Ok(fgb), Ok(accb)) = (
+        r.text_format(&settings.font_family, 10.2, false, 0),
+        r.brush(sec, opacity),
+        r.brush(fg, opacity),
+        r.brush(accent, opacity),
+    ) {
+        let active_rem: Vec<_> = user_data.reminders.iter().filter(|x| !x.completed).collect();
+        if let Some(rem) = active_rem.first() {
+            let rem_rc = D2D_RECT_F { left: body.left, top: upcoming_y, right: body.left + left_w, bottom: upcoming_y + 20.0 };
+            r.hit_targets.push(HitTarget { rect: rem_rc, action: HitAction::ToggleReminder(rem.id) });
+            r.draw_text(&format!("Rem: {} ({})", rem.text, rem.due_label), rem_rc, &rf, &accb);
+        } else if !user_data.scratch_notes.is_empty() {
+            r.draw_text(&format!("Notes: {}", user_data.scratch_notes[0].title), D2D_RECT_F { left: body.left, top: upcoming_y, right: body.left + left_w, bottom: upcoming_y + 20.0 }, &rf, &fgb);
+        } else {
+            r.draw_text("No reminders · Add in Hub", D2D_RECT_F { left: body.left, top: upcoming_y, right: body.left + left_w, bottom: upcoming_y + 20.0 }, &rf, &secb);
+        }
+        if settings.calendar_enabled {
+            let cal_txt = if let Some(ev) = user_data.calendar_events.first() {
+                format!("Cal: {} · {}", ev.time_label, ev.summary)
+            } else {
+                "Cal: Sync .ics in Hub".to_string()
+            };
+            r.draw_text(&cal_txt, D2D_RECT_F { left: body.left, top: upcoming_y + 22.0, right: body.left + left_w, bottom: upcoming_y + 42.0 }, &rf, &fgb);
+        }
     }
 
     // Checklist / Notes column on right (scrollable)
@@ -918,12 +946,75 @@ unsafe fn draw_system(
     settings: &Settings,
     opacity: f32,
 ) {
+    let top_offset = if settings.quick_controls_enabled {
+        let qbw = (body.right - body.left - 24.0) / 5.0;
+        let qy = body.top;
+        draw_btn(
+            r,
+            D2D_RECT_F { left: body.left, top: qy, right: body.left + qbw, bottom: qy + 24.0 },
+            if state.wifi_radio_on { "Wi-Fi On" } else { "Wi-Fi Off" },
+            HitAction::ToggleWifiRadio,
+            state.wifi_radio_on,
+            fg,
+            accent,
+            settings,
+            opacity,
+        );
+        draw_btn(
+            r,
+            D2D_RECT_F { left: body.left + (qbw + 6.0), top: qy, right: body.left + qbw * 2.0 + 6.0, bottom: qy + 24.0 },
+            if state.bluetooth_radio_on { "BT On" } else { "BT Off" },
+            HitAction::ToggleBluetoothRadio,
+            state.bluetooth_radio_on,
+            fg,
+            accent,
+            settings,
+            opacity,
+        );
+        draw_btn(
+            r,
+            D2D_RECT_F { left: body.left + (qbw + 6.0) * 2.0, top: qy, right: body.left + qbw * 3.0 + 12.0, bottom: qy + 24.0 },
+            if state.night_light_on { "Night On" } else { "Night Off" },
+            HitAction::ToggleNightLight,
+            state.night_light_on,
+            fg,
+            accent,
+            settings,
+            opacity,
+        );
+        draw_btn(
+            r,
+            D2D_RECT_F { left: body.left + (qbw + 6.0) * 3.0, top: qy, right: body.left + qbw * 4.0 + 18.0, bottom: qy + 24.0 },
+            &format!("Bri {}%", state.brightness.level),
+            HitAction::BrightnessStep(15),
+            false,
+            fg,
+            accent,
+            settings,
+            opacity,
+        );
+        draw_btn(
+            r,
+            D2D_RECT_F { left: body.left + (qbw + 6.0) * 4.0, top: qy, right: body.right, bottom: qy + 24.0 },
+            &format!("Vol {}%", (state.volume.level * 100.0).round() as u8),
+            HitAction::MediaVolDelta(0.1),
+            false,
+            fg,
+            accent,
+            settings,
+            opacity,
+        );
+        28.0
+    } else {
+        0.0
+    };
+
     let left_w = (body.right - body.left) * 0.54;
-    let spark_rc = D2D_RECT_F { left: body.left, top: body.top + 2.0, right: body.left + left_w, bottom: body.top + 52.0 };
+    let spark_rc = D2D_RECT_F { left: body.left, top: body.top + 2.0 + top_offset, right: body.left + left_w, bottom: body.top + 44.0 + top_offset };
     if let (Ok(bg), Ok(lbr), Ok(tf), Ok(fgb)) = (
         r.brush(fg, 0.04 * opacity),
         r.brush(accent, opacity),
-        r.text_format(&settings.font_family, 11.0, true, 0),
+        r.text_format(&settings.font_family, 10.6, true, 0),
         r.brush(fg, opacity),
     ) {
         r.render_target.FillRoundedRectangle(
@@ -931,24 +1022,24 @@ unsafe fn draw_system(
             &bg,
         );
         let cpu_txt = format!("CPU {:.0}%   RAM {:.0}%", state.hardware.cpu_percent, state.hardware.ram_percent);
-        r.draw_text(&cpu_txt, D2D_RECT_F { left: spark_rc.left + 8.0, top: spark_rc.top + 2.0, right: spark_rc.right - 8.0, bottom: spark_rc.top + 20.0 }, &tf, &fgb);
+        r.draw_text(&cpu_txt, D2D_RECT_F { left: spark_rc.left + 8.0, top: spark_rc.top + 2.0, right: spark_rc.right - 8.0, bottom: spark_rc.top + 18.0 }, &tf, &fgb);
 
         let pts = &state.hardware.cpu_history;
         if pts.len() >= 2 {
             let step_x = (spark_rc.right - spark_rc.left - 16.0) / ((pts.len() - 1) as f32);
             for w in 0..pts.len() - 1 {
                 let x1 = spark_rc.left + 8.0 + (w as f32) * step_x;
-                let y1 = spark_rc.bottom - 5.0 - (pts[w].clamp(0.0, 100.0) / 100.0) * 22.0;
+                let y1 = spark_rc.bottom - 4.0 - (pts[w].clamp(0.0, 100.0) / 100.0) * 18.0;
                 let x2 = spark_rc.left + 8.0 + ((w + 1) as f32) * step_x;
-                let y2 = spark_rc.bottom - 5.0 - (pts[w + 1].clamp(0.0, 100.0) / 100.0) * 22.0;
+                let y2 = spark_rc.bottom - 4.0 - (pts[w + 1].clamp(0.0, 100.0) / 100.0) * 18.0;
                 r.render_target.DrawLine(D2D_POINT_2F { x: x1, y: y1 }, D2D_POINT_2F { x: x2, y: y2 }, &lbr, 1.8, None);
             }
         }
     }
 
     if let (Ok(sf), Ok(wf), Ok(fgb), Ok(secb)) = (
-        r.text_format(&settings.font_family, 10.6, true, 0),
-        r.text_format(&settings.font_family, 10.5, false, 0),
+        r.text_format(&settings.font_family, 10.4, true, 0),
+        r.text_format(&settings.font_family, 10.2, false, 0),
         r.brush(fg, opacity),
         r.brush(sec, opacity),
     ) {
@@ -967,13 +1058,13 @@ unsafe fn draw_system(
         } else {
             format!("{} ({}%)", state.hardware.wifi_ssid, state.hardware.wifi_signal)
         };
-        r.draw_text(&format!("Wi-Fi: {ssid}"), D2D_RECT_F { left: body.left, top: body.top + 58.0, right: body.left + left_w, bottom: body.top + 76.0 }, &sf, &fgb);
-        r.draw_text(&format!("Down {down}   Up {up}"), D2D_RECT_F { left: body.left, top: body.top + 76.0, right: body.left + left_w, bottom: body.top + 96.0 }, &wf, &secb);
+        r.draw_text(&format!("Wi-Fi: {ssid}"), D2D_RECT_F { left: body.left, top: body.top + 48.0 + top_offset, right: body.left + left_w, bottom: body.top + 66.0 + top_offset }, &sf, &fgb);
+        r.draw_text(&format!("Down {down}   Up {up}"), D2D_RECT_F { left: body.left, top: body.top + 65.0 + top_offset, right: body.left + left_w, bottom: body.top + 83.0 + top_offset }, &wf, &secb);
     }
 
     draw_btn(
         r,
-        D2D_RECT_F { left: body.left, top: body.top + 104.0, right: body.left + 110.0, bottom: body.top + 128.0 },
+        D2D_RECT_F { left: body.left, top: body.top + 86.0 + top_offset, right: body.left + 110.0, bottom: body.top + 110.0 + top_offset },
         "Task Manager",
         HitAction::LaunchQuickTool(0),
         false,
@@ -984,7 +1075,7 @@ unsafe fn draw_system(
     );
     draw_btn(
         r,
-        D2D_RECT_F { left: body.left + 116.0, top: body.top + 104.0, right: body.left + left_w, bottom: body.top + 128.0 },
+        D2D_RECT_F { left: body.left + 116.0, top: body.top + 86.0 + top_offset, right: body.left + left_w, bottom: body.top + 110.0 + top_offset },
         "Wi-Fi Settings",
         HitAction::LaunchQuickTool(4),
         false,
@@ -994,34 +1085,34 @@ unsafe fn draw_system(
         opacity,
     );
 
-    // App screen time top 4 on right
+    // App screen time top 3 on right
     let rx = body.left + left_w + 14.0;
     let mut apps: Vec<(&String, &u64)> = user_data.screen_time.today_seconds.iter().collect();
     apps.sort_by(|a, b| b.1.cmp(a.1));
     if let (Ok(hf), Ok(sf), Ok(fgb), Ok(secb)) = (
-        r.text_format(&settings.font_family, 11.0, true, 0),
-        r.text_format(&settings.font_family, 10.5, false, 0),
+        r.text_format(&settings.font_family, 10.6, true, 0),
+        r.text_format(&settings.font_family, 10.2, false, 0),
         r.brush(fg, opacity),
         r.brush(sec, opacity),
     ) {
-        r.draw_text("App Screen Time", D2D_RECT_F { left: rx, top: body.top + 2.0, right: body.right, bottom: body.top + 20.0 }, &hf, &secb);
+        r.draw_text("App Screen Time", D2D_RECT_F { left: rx, top: body.top + top_offset, right: body.right, bottom: body.top + 18.0 + top_offset }, &hf, &secb);
         if apps.is_empty() {
-            r.draw_text("Tracking active windows...", D2D_RECT_F { left: rx, top: body.top + 24.0, right: body.right, bottom: body.top + 44.0 }, &sf, &secb);
+            r.draw_text("Tracking active windows...", D2D_RECT_F { left: rx, top: body.top + 20.0 + top_offset, right: body.right, bottom: body.top + 38.0 + top_offset }, &sf, &secb);
         } else {
-            for (i, (app, secs)) in apps.iter().take(4).enumerate() {
-                let ay = body.top + 22.0 + (i as f32) * 21.0;
+            for (i, (app, secs)) in apps.iter().take(3).enumerate() {
+                let ay = body.top + 19.0 + top_offset + (i as f32) * 20.0;
                 let mins = *secs / 60;
                 let line = if mins >= 60 {
                     format!("{app}: {}h {:02}m", mins / 60, mins % 60)
                 } else {
                     format!("{app}: {mins}m")
                 };
-                r.draw_text(&line, D2D_RECT_F { left: rx, top: ay, right: body.right, bottom: ay + 20.0 }, &sf, &fgb);
+                r.draw_text(&line, D2D_RECT_F { left: rx, top: ay, right: body.right, bottom: ay + 18.0 }, &sf, &fgb);
             }
         }
         if state.bluetooth.connected {
             let bt = format!("BT: {} ({}%)", state.bluetooth.device_name, state.bluetooth.battery_percent.unwrap_or(100));
-            r.draw_text(&bt, D2D_RECT_F { left: rx, top: body.top + 110.0, right: body.right, bottom: body.bottom }, &sf, &secb);
+            r.draw_text(&bt, D2D_RECT_F { left: rx, top: body.top + 88.0 + top_offset, right: body.right, bottom: body.bottom }, &sf, &secb);
         }
     }
 }
@@ -1031,6 +1122,7 @@ unsafe fn draw_command_bar(
     r: &mut IslandRenderer,
     rect: D2D_RECT_F,
     state: &SharedState,
+    user_data: &LumoraUserData,
     fg: RgbaColor,
     sec: RgbaColor,
     accent: RgbaColor,
@@ -1039,24 +1131,26 @@ unsafe fn draw_command_bar(
 ) {
     let body = D2D_RECT_F {
         left: rect.left + 18.0,
-        top: rect.top + 16.0,
+        top: rect.top + 14.0,
         right: rect.right - 18.0,
-        bottom: rect.bottom - 14.0,
+        bottom: rect.bottom - 12.0,
     };
-    let box_rc = D2D_RECT_F { left: body.left, top: body.top, right: body.right - 74.0, bottom: body.top + 38.0 };
+    let box_rc = D2D_RECT_F { left: body.left, top: body.top, right: body.right - 70.0, bottom: body.top + 34.0 };
     if let (Ok(bg), Ok(bd)) = (r.brush(fg, 0.08 * opacity), r.brush(accent, 0.55 * opacity)) {
         let rr = D2D1_ROUNDED_RECT { rect: box_rc, radiusX: 9.0, radiusY: 9.0 };
         r.render_target.FillRoundedRectangle(&rr, &bg);
         r.render_target.DrawRoundedRectangle(&rr, &bd, 1.2, None);
     }
-    if let (Ok(qf), Ok(of), Ok(fgb), Ok(secb)) = (
-        r.text_format(&settings.font_family, 14.0, true, 0),
-        r.text_format(&settings.font_family, 13.0, false, 0),
+    if let (Ok(qf), Ok(of), Ok(subf), Ok(fgb), Ok(secb), Ok(accb)) = (
+        r.text_format(&settings.font_family, 13.0, true, 0),
+        r.text_format(&settings.font_family, 10.8, false, 0),
+        r.text_format(&settings.font_family, 10.0, false, 2),
         r.brush(fg, opacity),
         r.brush(sec, opacity),
+        r.brush(accent, opacity),
     ) {
         let prompt = if state.command_bar.query.is_empty() {
-            "Type command: =1450*0.18 | taskmgr | snip | lock | 25m focus"
+            "Search apps, settings, files or math (=1450*0.18) · Top 10 recent"
         } else {
             &state.command_bar.query
         };
@@ -1066,16 +1160,52 @@ unsafe fn draw_command_bar(
             &qf,
             if state.command_bar.query.is_empty() { &secb } else { &fgb },
         );
-        r.draw_text(
-            &state.command_bar.output,
-            D2D_RECT_F { left: body.left + 4.0, top: body.top + 52.0, right: body.right, bottom: body.bottom },
-            &of,
-            &fgb,
-        );
+
+        if state.command_bar.query.starts_with('=') {
+            r.draw_text(
+                &state.command_bar.output,
+                D2D_RECT_F { left: body.left + 6.0, top: body.top + 46.0, right: body.right, bottom: body.top + 74.0 },
+                &qf,
+                &accb,
+            );
+        } else {
+            let items = crate::launcher::query_launcher(&state.command_bar.query, user_data);
+            let cols = 2usize;
+            let col_w = (body.right - body.left - 8.0) / (cols as f32);
+            for (i, item) in items.iter().take(10).enumerate() {
+                let row = i / cols;
+                let col = i % cols;
+                let rx = body.left + (col as f32) * (col_w + 8.0);
+                let ry = body.top + 42.0 + (row as f32) * 28.0;
+                let irc = D2D_RECT_F { left: rx, top: ry, right: rx + col_w, bottom: ry + 24.0 };
+                r.hit_targets.push(HitTarget {
+                    rect: irc,
+                    action: HitAction::LauncherRun(i),
+                });
+                if let Ok(row_bg) = r.brush(fg, if i == 0 { 0.12 } else { 0.06 } * opacity) {
+                    r.render_target.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT { rect: irc, radiusX: 7.0, radiusY: 7.0 },
+                        &row_bg,
+                    );
+                }
+                r.draw_text(
+                    &item.label,
+                    D2D_RECT_F { left: irc.left + 8.0, right: irc.right - 68.0, ..irc },
+                    &of,
+                    &fgb,
+                );
+                r.draw_text(
+                    item.kind,
+                    D2D_RECT_F { left: irc.right - 66.0, right: irc.right - 8.0, ..irc },
+                    &subf,
+                    &secb,
+                );
+            }
+        }
     }
     draw_btn(
         r,
-        D2D_RECT_F { left: body.right - 66.0, top: body.top + 4.0, right: body.right, bottom: body.top + 34.0 },
+        D2D_RECT_F { left: body.right - 62.0, top: body.top + 2.0, right: body.right, bottom: body.top + 32.0 },
         "Esc",
         HitAction::CloseCommandBar,
         false,

@@ -36,7 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
     TranslateMessage, WINDOW_DISPLAY_AFFINITY, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_COMMAND,
-    WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+    WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONUP,
     WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
@@ -77,6 +78,7 @@ static HIT_TARGETS_CACHE: Mutex<(Vec<HitTarget>, Option<D2D_RECT_F>)> =
     Mutex::new((Vec::new(), None));
 static HOVERED_BTN: Mutex<Option<usize>> = Mutex::new(None);
 static HOVERED_ANY: AtomicBool = AtomicBool::new(false);
+static PENDING_DRAG: Mutex<Option<(f32, f32, HitAction)>> = Mutex::new(None);
 static LAST_NOTIF_ID: AtomicU64 = AtomicU64::new(0);
 static LIVE_SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 static LIVE_USER_DATA: Mutex<Option<LumoraUserData>> = Mutex::new(None);
@@ -364,10 +366,15 @@ unsafe extern "system" fn overlay_wnd_proc(
                         run_quick_tool(2);
                         collapse_overlay_now();
                         return LRESULT(0);
-                    } else if q == "display" {
+                    } else if !q.starts_with('=') {
                         st.command_bar.active = false;
+                        let query_copy = st.command_bar.query.clone();
                         drop(st);
-                        run_quick_tool(3);
+                        let d = current_user_data();
+                        let results = crate::launcher::query_launcher(&query_copy, &d);
+                        if let Some(first) = results.first() {
+                            crate::launcher::execute_launcher_entry(first);
+                        }
                         collapse_overlay_now();
                         return LRESULT(0);
                     }
@@ -412,6 +419,37 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let _ = TrackMouseEvent(&mut tme);
             }
             let (cx, cy) = to_content_pt(lparam);
+            // Trigger native OLE Drag-Out if dragging off a Shelf file or Clipboard item
+            let drag_action = {
+                let mut pd = PENDING_DRAG.lock().unwrap();
+                if let Some((sx, sy, act)) = *pd {
+                    if (cx - sx).hypot(cy - sy) >= 8.0 {
+                        *pd = None;
+                        Some(act)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(act) = drag_action {
+                match act {
+                    HitAction::OpenShelfItem(idx) => {
+                        let d = current_user_data();
+                        if let Some(item) = d.shelf_items.get(idx) {
+                            shelf_drop::start_drag_out_file(&item.path);
+                        }
+                    }
+                    HitAction::CopyClip(id) => {
+                        let d = current_user_data();
+                        if let Some(clip) = d.clipboard_items.iter().find(|c| c.id == id) {
+                            shelf_drop::start_drag_out_text(&clip.text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let cache = HIT_TARGETS_CACHE.lock().unwrap();
             let mut found_btn = None;
             let mut any_hit = false;
@@ -476,7 +514,23 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_LBUTTONDOWN => {
+            let (cx, cy) = to_content_pt(lparam);
+            let cache = HIT_TARGETS_CACHE.lock().unwrap();
+            let mut drag_hit = None;
+            for t in &cache.0 {
+                if cx >= t.rect.left && cx <= t.rect.right && cy >= t.rect.top && cy <= t.rect.bottom {
+                    if matches!(t.action, HitAction::OpenShelfItem(_) | HitAction::CopyClip(_)) {
+                        drag_hit = Some((cx, cy, t.action));
+                        break;
+                    }
+                }
+            }
+            *PENDING_DRAG.lock().unwrap() = drag_hit;
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
+            *PENDING_DRAG.lock().unwrap() = None;
             let (cx, cy) = to_content_pt(lparam);
             let cache = HIT_TARGETS_CACHE.lock().unwrap().clone();
             let mut handled = false;
@@ -505,6 +559,40 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 let ratio = ((cx - rc.left) / w).clamp(0.0, 1.0) as f64;
                                 GLOBAL_STATE.lock().unwrap().media_command_queue.push(MediaCommand::SeekRatio(ratio));
                             }
+                        }
+                        HitAction::MediaVolDelta(delta) => {
+                            crate::hardware::step_system_volume(delta);
+                        }
+                        HitAction::ToggleWifiRadio => {
+                            crate::hardware::toggle_radio(false);
+                        }
+                        HitAction::ToggleBluetoothRadio => {
+                            crate::hardware::toggle_radio(true);
+                        }
+                        HitAction::ToggleNightLight => {
+                            crate::hardware::toggle_night_light();
+                        }
+                        HitAction::BrightnessStep(step) => {
+                            let cur = GLOBAL_STATE.lock().unwrap().brightness.level as i32;
+                            let next = if cur + step > 100 { 20 } else { (cur + step).clamp(10, 100) };
+                            crate::hardware::set_brightness_pct(next as u8);
+                        }
+                        HitAction::ToggleReminder(id) => {
+                            let _ = storage::toggle_reminder(id);
+                            let d = storage::load_user_data();
+                            *LIVE_USER_DATA.lock().unwrap() = Some(d);
+                        }
+                        HitAction::LauncherRun(idx) => {
+                            let mut st = GLOBAL_STATE.lock().unwrap();
+                            let q = st.command_bar.query.clone();
+                            st.command_bar.active = false;
+                            drop(st);
+                            let d = current_user_data();
+                            let entries = crate::launcher::query_launcher(&q, &d);
+                            if let Some(ent) = entries.get(idx) {
+                                crate::launcher::execute_launcher_entry(ent);
+                            }
+                            collapse_overlay_now();
                         }
                         HitAction::SelectSource(idx) => {
                             let mut st = GLOBAL_STATE.lock().unwrap();
@@ -677,6 +765,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            crate::dock::restore_windows_taskbar();
             let _ = UnregisterHotKey(hwnd, HOTKEY_HIDE_SHOW_ID);
             let _ = UnregisterHotKey(hwnd, HOTKEY_COMMAND_BAR_ID);
             PostQuitMessage(0);
@@ -752,9 +841,13 @@ fn target_dimensions(
 
     match kind {
         IslandKind::Idle => {
-            if expanded {
+            if state.command_bar.active {
+                (516.0, 224.0)
+            } else if expanded {
                 (516.0, 214.0)
-            } else if settings.shape_style == ShapeStyle::Line {
+            } else if settings.shape_style == ShapeStyle::Line
+                || (settings.auto_slim_maximized && state.is_maximized_window)
+            {
                 (184.0, 8.0)
             } else {
                 (224.0 + extra_w, 34.0)
@@ -836,6 +929,7 @@ pub fn run_overlay_blocking() {
         // Register clipboard listener, COM drag-drop wake target, and native watcher threads
         shelf_drop::register_notch_drop_target(hwnd);
         watchers::start_all_watchers(hwnd);
+        crate::dock::spawn();
         updater_ui::spawn_background_update_check();
 
         // Spawn lightweight event listener thread for cross-process settings/data reload & visibility toggle

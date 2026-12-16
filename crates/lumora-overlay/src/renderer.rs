@@ -53,6 +53,7 @@ pub enum HitAction {
     MediaNext,
     MediaPrev,
     MediaScrub,
+    MediaVolDelta(f32),
     SelectSource(usize),
     SelectTab(usize),
     TimerPreset(u32),
@@ -69,6 +70,12 @@ pub enum HitAction {
     ToggleClearIncludePinned,
     ClearClipboard,
     ToggleNote(u64),
+    ToggleReminder(u64),
+    ToggleWifiRadio,
+    ToggleBluetoothRadio,
+    ToggleNightLight,
+    BrightnessStep(i32),
+    LauncherRun(usize),
     ToggleOverviewAlerts,
     DismissNotif(u64),
     DismissActiveToast,
@@ -591,6 +598,15 @@ impl IslandRenderer {
                             }
                         }
                         self.paint_border_geo(&geo, settings, colors.border, accent, opacity);
+                        if let Ok(sheen_br) = self.brush(RgbaColor::new(1.0, 1.0, 1.0, 0.14), opacity) {
+                            self.render_target.DrawLine(
+                                D2D_POINT_2F { x: content.left + corner_r * 0.6, y: content.bottom - 1.0 },
+                                D2D_POINT_2F { x: content.right - corner_r * 0.6, y: content.bottom - 1.0 },
+                                &sheen_br,
+                                0.85,
+                                None,
+                            );
+                        }
                         notch_geo = Some(geo);
                     }
                 } else if let Ok(bg_br) = self.brush(colors.bg, fill_alpha * opacity) {
@@ -609,6 +625,15 @@ impl IslandRenderer {
                         self.render_target.FillRoundedRectangle(&pill_rr, &lg);
                     }
                 }
+                if let Ok(top_glass) = self.brush(RgbaColor::new(1.0, 1.0, 1.0, 0.12), opacity) {
+                    self.render_target.DrawLine(
+                        D2D_POINT_2F { x: content.left + corner_r * 0.7, y: content.top + 1.0 },
+                        D2D_POINT_2F { x: content.right - corner_r * 0.7, y: content.top + 1.0 },
+                        &top_glass,
+                        0.9,
+                        None,
+                    );
+                }
                 if settings.contour_border_mode != ContourBorderMode::Borderless {
                     let border_col = if settings.contour_border_mode == ContourBorderMode::Auto {
                         accent.with_alpha(0.55)
@@ -616,7 +641,7 @@ impl IslandRenderer {
                         colors.border
                     };
                     if let Ok(b_br) = self.brush(border_col, opacity) {
-                        self.render_target.DrawRoundedRectangle(&pill_rr, &b_br, 1.25, None);
+                        self.render_target.DrawRoundedRectangle(&pill_rr, &b_br, 1.15, None);
                     }
                 }
             }
@@ -652,7 +677,7 @@ impl IslandRenderer {
                         crate::renderer_v2::draw_expanded_v2(
                             self, content, state, user_data, colors.fg, colors.secondary, accent, active_tab, settings, opacity,
                         );
-                    } else if settings.shape_style == ShapeStyle::Line && pill_h <= 14.0 {
+                    } else if pill_h <= 14.0 {
                         // Ultra-slim resting line
                         if let Ok(line_br) = self.brush(accent, 0.72 * opacity) {
                             let bar = D2D1_ROUNDED_RECT {
@@ -1657,6 +1682,25 @@ impl IslandRenderer {
         let dur = state.media.duration_sec.max(1.0);
         let pos = state.media.position_sec.clamp(0.0, dur);
         let ratio = (pos / dur) as f32;
+        if settings.synced_lyrics_enabled && !state.active_lyric.is_empty() {
+            if let (Ok(lf), Ok(lbr)) = (
+                self.text_format(&settings.font_family, 10.6, true, 1),
+                self.brush(accent, 0.96 * opacity),
+            ) {
+                self.draw_text(
+                    &state.active_lyric,
+                    D2D_RECT_F {
+                        left: rect.left + 20.0,
+                        top: rect.top + 86.0,
+                        right: rect.right - 20.0,
+                        bottom: rect.top + 102.0,
+                    },
+                    &lf,
+                    &lbr,
+                );
+            }
+        }
+
         let scrub_rc = D2D_RECT_F {
             left: rect.left + 68.0,
             top: rect.top + 106.0,
@@ -1743,17 +1787,17 @@ impl IslandRenderer {
         }
 
         // Transport controls (Prev / Play-Pause / Next)
-        let cx = (rect.left + rect.right) * 0.5 + 24.0;
+        let cx = (rect.left + rect.right) * 0.5 + if settings.inline_media_volume { 6.0 } else { 24.0 };
         let cy = rect.top + 148.0;
         let controls = [
-            (cx - 60.0, 16.0, HitAction::MediaPrev, "<<"),
+            (cx - 56.0, 16.0, HitAction::MediaPrev, "<<"),
             (
                 cx,
                 21.0,
                 HitAction::MediaTogglePlay,
                 if state.media.is_playing { "||" } else { ">" },
             ),
-            (cx + 60.0, 16.0, HitAction::MediaNext, ">>"),
+            (cx + 56.0, 16.0, HitAction::MediaNext, ">>"),
         ];
         for (idx, (bx, radius, action, glyph)) in controls.iter().enumerate() {
             let brc = D2D_RECT_F {
@@ -1788,6 +1832,43 @@ impl IslandRenderer {
                     &bg_br,
                 );
                 self.draw_text(glyph, brc, &fmt, &fg_br);
+            }
+        }
+
+        // Inline Volume Control in Media Island (bottom right)
+        if settings.inline_media_volume {
+            let vol_pct = (state.volume.level * 100.0).round() as u8;
+            let minus_rc = D2D_RECT_F {
+                left: rect.right - 98.0,
+                top: rect.top + 136.0,
+                right: rect.right - 74.0,
+                bottom: rect.top + 160.0,
+            };
+            let plus_rc = D2D_RECT_F {
+                left: rect.right - 40.0,
+                top: rect.top + 136.0,
+                right: rect.right - 16.0,
+                bottom: rect.top + 160.0,
+            };
+            let pct_rc = D2D_RECT_F {
+                left: rect.right - 74.0,
+                top: rect.top + 136.0,
+                right: rect.right - 40.0,
+                bottom: rect.top + 160.0,
+            };
+            self.hit_targets.push(HitTarget { rect: minus_rc, action: HitAction::MediaVolDelta(-0.08) });
+            self.hit_targets.push(HitTarget { rect: plus_rc, action: HitAction::MediaVolDelta(0.08) });
+            if let (Ok(bg), Ok(fmt), Ok(fg_br), Ok(s_br)) = (
+                self.brush(fg, 0.12 * opacity),
+                self.text_format(&settings.font_family, 10.5, true, 1),
+                self.brush(fg, opacity),
+                self.brush(sec, opacity),
+            ) {
+                self.render_target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: minus_rc, radiusX: 7.0, radiusY: 7.0 }, &bg);
+                self.render_target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: plus_rc, radiusX: 7.0, radiusY: 7.0 }, &bg);
+                self.draw_text("-", minus_rc, &fmt, &fg_br);
+                self.draw_text(&format!("{vol_pct}%"), pct_rc, &fmt, &s_br);
+                self.draw_text("+", plus_rc, &fmt, &fg_br);
             }
         }
     }

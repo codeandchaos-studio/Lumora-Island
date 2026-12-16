@@ -7,6 +7,9 @@
 apps/lumora-control/src-tauri/target/
 *.pdb
 *.log
+*.tsbuildinfo
 .DS_Store
 Thumbs.db
 /website/
+/replica/
+/.agents/

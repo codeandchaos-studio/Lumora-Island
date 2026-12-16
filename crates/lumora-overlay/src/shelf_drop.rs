@@ -7,14 +7,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lumora_core::{ShelfItem, storage};
 use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR};
-use windows::Win32::Foundation::{E_NOINTERFACE, HWND, POINTL, S_OK};
-use windows::Win32::System::Com::{FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL};
+use windows::Win32::Foundation::{
+    BOOL, DV_E_FORMATETC, E_NOINTERFACE, E_NOTIMPL, HWND, POINTL, S_OK,
+};
+use windows::Win32::System::Com::{
+    FORMATETC, IDataObject, IDataObject_Vtbl, STGMEDIUM, TYMED_HGLOBAL,
+};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{
-    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Vtbl, OleInitialize,
-    RegisterDragDrop, ReleaseStgMedium,
+    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, IDropSource, IDropSource_Vtbl,
+    IDropTarget, IDropTarget_Vtbl, OleInitialize, RegisterDragDrop, ReleaseStgMedium,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
 
 use crate::state::GLOBAL_STATE;
 
@@ -249,5 +254,274 @@ pub fn open_shelf_file(path: &str) {
             PCWSTR::null(),
             windows::Win32::UI::WindowsAndMessaging::SW_SHOW,
         );
+    }
+}
+
+pub fn start_drag_out_file(path: &str) {
+    if !std::path::Path::new(path).exists() {
+        return;
+    }
+    let wide: Vec<u16> = OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .chain(std::iter::once(0))
+        .collect();
+    let df_size = std::mem::size_of::<DROPFILES>();
+    let mut buf = vec![0u8; df_size + wide.len() * 2];
+    let df = DROPFILES {
+        pFiles: df_size as u32,
+        pt: windows::Win32::Foundation::POINT { x: 0, y: 0 },
+        fNC: BOOL(0),
+        fWide: BOOL(1),
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, buf.as_mut_ptr(), df_size);
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr() as *const u8,
+            buf.as_mut_ptr().add(df_size),
+            wide.len() * 2,
+        );
+    }
+    perform_drag_out(CF_HDROP_ID, buf);
+}
+
+pub fn start_drag_out_text(text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let wide: Vec<u16> = OsStr::new(text).encode_wide().chain(Some(0)).collect();
+    let mut buf = vec![0u8; wide.len() * 2];
+    unsafe {
+        std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, buf.as_mut_ptr(), buf.len());
+    }
+    perform_drag_out(13 /* CF_UNICODETEXT */, buf);
+}
+
+#[repr(C)]
+struct OutDataObject {
+    vtable: *const IDataObject_Vtbl,
+    ref_count: std::sync::atomic::AtomicU32,
+    cf: u16,
+    payload: Vec<u8>,
+}
+
+#[repr(C)]
+struct OutDropSource {
+    vtable: *const IDropSource_Vtbl,
+}
+
+unsafe impl Sync for OutDropSource {}
+
+static OUT_DATA_VTBL: IDataObject_Vtbl = IDataObject_Vtbl {
+    base__: IUnknown_Vtbl {
+        QueryInterface: out_do_qi,
+        AddRef: out_do_addref,
+        Release: out_do_release,
+    },
+    GetData: out_do_get_data,
+    GetDataHere: out_do_get_data_here,
+    QueryGetData: out_do_query_get_data,
+    GetCanonicalFormatEtc: out_do_canon,
+    SetData: out_do_set_data,
+    EnumFormatEtc: out_do_enum_fmt,
+    DAdvise: out_do_dadvise,
+    DUnadvise: out_do_dunadvise,
+    EnumDAdvise: out_do_enum_dadvise,
+};
+
+static OUT_SRC_VTBL: IDropSource_Vtbl = IDropSource_Vtbl {
+    base__: IUnknown_Vtbl {
+        QueryInterface: out_src_qi,
+        AddRef: dt_add_ref,
+        Release: dt_release,
+    },
+    QueryContinueDrag: out_src_query_continue,
+    GiveFeedback: out_src_give_feedback,
+};
+
+static OUT_SRC_INSTANCE: OutDropSource = OutDropSource {
+    vtable: &OUT_SRC_VTBL,
+};
+
+unsafe extern "system" fn out_do_qi(
+    this: *mut c_void,
+    iid: *const GUID,
+    ppv: *mut *mut c_void,
+) -> HRESULT {
+    if iid.is_null() || ppv.is_null() {
+        return E_NOINTERFACE;
+    }
+    if *iid == IUnknown::IID || *iid == IDataObject::IID {
+        out_do_addref(this);
+        *ppv = this;
+        return S_OK;
+    }
+    *ppv = std::ptr::null_mut();
+    E_NOINTERFACE
+}
+
+unsafe extern "system" fn out_do_addref(this: *mut c_void) -> u32 {
+    (*(this as *mut OutDataObject))
+        .ref_count
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        + 1
+}
+
+unsafe extern "system" fn out_do_release(this: *mut c_void) -> u32 {
+    let prev = (*(this as *mut OutDataObject))
+        .ref_count
+        .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    if prev == 1 {
+        drop(Box::from_raw(this as *mut OutDataObject));
+    }
+    prev.saturating_sub(1)
+}
+
+unsafe extern "system" fn out_do_query_get_data(
+    this: *mut c_void,
+    pformatetc: *const FORMATETC,
+) -> HRESULT {
+    if pformatetc.is_null() {
+        return DV_E_FORMATETC;
+    }
+    let obj = &*(this as *const OutDataObject);
+    let fmt = &*pformatetc;
+    if fmt.cfFormat == obj.cf && (fmt.tymed & (TYMED_HGLOBAL.0 as u32)) != 0 {
+        S_OK
+    } else {
+        DV_E_FORMATETC
+    }
+}
+
+unsafe extern "system" fn out_do_get_data(
+    this: *mut c_void,
+    pformatetc: *const FORMATETC,
+    pmedium: *mut STGMEDIUM,
+) -> HRESULT {
+    if pformatetc.is_null() || pmedium.is_null() {
+        return DV_E_FORMATETC;
+    }
+    let obj = &*(this as *const OutDataObject);
+    let fmt = &*pformatetc;
+    if fmt.cfFormat != obj.cf || (fmt.tymed & (TYMED_HGLOBAL.0 as u32)) == 0 {
+        return DV_E_FORMATETC;
+    }
+    let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, obj.payload.len()) else {
+        return DV_E_FORMATETC;
+    };
+    let locked = GlobalLock(hmem);
+    if locked.is_null() {
+        return DV_E_FORMATETC;
+    }
+    std::ptr::copy_nonoverlapping(obj.payload.as_ptr(), locked as *mut u8, obj.payload.len());
+    let _ = GlobalUnlock(hmem);
+    (*pmedium).tymed = TYMED_HGLOBAL.0 as u32;
+    (*pmedium).u.hGlobal = hmem;
+    (*pmedium).pUnkForRelease = std::mem::ManuallyDrop::new(None);
+    S_OK
+}
+
+unsafe extern "system" fn out_do_get_data_here(
+    _this: *mut c_void,
+    _pformatetc: *const FORMATETC,
+    _pmedium: *mut STGMEDIUM,
+) -> HRESULT {
+    E_NOTIMPL
+}
+unsafe extern "system" fn out_do_canon(
+    _this: *mut c_void,
+    _in: *const FORMATETC,
+    _out: *mut FORMATETC,
+) -> HRESULT {
+    E_NOTIMPL
+}
+unsafe extern "system" fn out_do_set_data(
+    _this: *mut c_void,
+    _fmt: *const FORMATETC,
+    _med: *const STGMEDIUM,
+    _rel: BOOL,
+) -> HRESULT {
+    E_NOTIMPL
+}
+unsafe extern "system" fn out_do_enum_fmt(
+    _this: *mut c_void,
+    _dir: u32,
+    _out: *mut *mut c_void,
+) -> HRESULT {
+    E_NOTIMPL
+}
+unsafe extern "system" fn out_do_dadvise(
+    _this: *mut c_void,
+    _fmt: *const FORMATETC,
+    _advf: u32,
+    _sink: *mut c_void,
+    _conn: *mut u32,
+) -> HRESULT {
+    E_NOTIMPL
+}
+unsafe extern "system" fn out_do_dunadvise(_this: *mut c_void, _conn: u32) -> HRESULT {
+    E_NOTIMPL
+}
+unsafe extern "system" fn out_do_enum_dadvise(
+    _this: *mut c_void,
+    _out: *mut *mut c_void,
+) -> HRESULT {
+    E_NOTIMPL
+}
+
+unsafe extern "system" fn out_src_qi(
+    this: *mut c_void,
+    iid: *const GUID,
+    ppv: *mut *mut c_void,
+) -> HRESULT {
+    if iid.is_null() || ppv.is_null() {
+        return E_NOINTERFACE;
+    }
+    if *iid == IUnknown::IID || *iid == IDropSource::IID {
+        *ppv = this;
+        return S_OK;
+    }
+    *ppv = std::ptr::null_mut();
+    E_NOINTERFACE
+}
+
+unsafe extern "system" fn out_src_query_continue(
+    _this: *mut c_void,
+    f_escape_pressed: BOOL,
+    grf_key_state: MODIFIERKEYS_FLAGS,
+) -> HRESULT {
+    const DRAGDROP_S_DROP: HRESULT = HRESULT(0x0004_0100);
+    const DRAGDROP_S_CANCEL: HRESULT = HRESULT(0x0004_0101);
+    if f_escape_pressed.as_bool() {
+        return DRAGDROP_S_CANCEL;
+    }
+    // MK_LBUTTON = 0x0001
+    if (grf_key_state.0 & 0x0001) == 0 {
+        return DRAGDROP_S_DROP;
+    }
+    S_OK
+}
+
+unsafe extern "system" fn out_src_give_feedback(
+    _this: *mut c_void,
+    _dw_effect: DROPEFFECT,
+) -> HRESULT {
+    HRESULT(0x0004_0102) // DRAGDROP_S_USEDEFAULTCURSORS
+}
+
+fn perform_drag_out(cf: u16, payload: Vec<u8>) {
+    unsafe {
+        let obj = Box::into_raw(Box::new(OutDataObject {
+            vtable: &OUT_DATA_VTBL,
+            ref_count: std::sync::atomic::AtomicU32::new(1),
+            cf,
+            payload,
+        }));
+        let data_obj = std::mem::ManuallyDrop::new(IDataObject::from_raw(obj as *mut c_void));
+        let src_ptr = &OUT_SRC_INSTANCE as *const OutDropSource as *mut c_void;
+        let drop_src = std::mem::ManuallyDrop::new(IDropSource::from_raw(src_ptr));
+        let mut effect = DROPEFFECT_NONE;
+        let _ = DoDragDrop(&*data_obj, &*drop_src, DROPEFFECT_COPY, &mut effect);
+        out_do_release(obj as *mut c_void);
     }
 }

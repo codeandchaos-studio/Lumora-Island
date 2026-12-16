@@ -36,7 +36,8 @@ use windows::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME, SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    IsZoomed,
 };
 
 use crate::state::{GLOBAL_STATE, SPARKLINE_SAMPLES};
@@ -342,15 +343,34 @@ fn system_poll_loop() {
 
         if tick_count % 10 == 1 {
             cached_wifi = query_wifi_status();
+            let (wifi_on, bt_on) = crate::hardware::query_radios();
+            let nl = crate::hardware::is_night_light_enabled();
+            let br_opt = if tick_count == 1 || tick_count % 30 == 1 {
+                crate::hardware::query_brightness_pct()
+            } else {
+                None
+            };
+            let mut st = GLOBAL_STATE.lock().unwrap();
+            st.wifi_radio_on = wifi_on;
+            st.bluetooth_radio_on = bt_on;
+            st.night_light_on = nl;
+            if let Some(b) = br_opt {
+                st.brightness.level = b;
+            }
         }
         if tick_count % 4 == 0 {
             cached_tray = discover_tray_apps();
         }
+        let max_fg = unsafe {
+            let fg_w = GetForegroundWindow();
+            !fg_w.0.is_null() && IsZoomed(fg_w).as_bool()
+        };
 
-        {
+        let rt_snapshot = {
             let mut st = GLOBAL_STATE.lock().unwrap();
             st.privacy.mic_active = mic_active;
             st.privacy.cam_active = cam_active;
+            st.is_maximized_window = max_fg;
             st.dnd.enabled = dnd_active;
             if dnd_changed {
                 st.dnd.until = Some(Instant::now() + Duration::from_millis(2000));
@@ -372,18 +392,26 @@ fn system_poll_loop() {
                 st.hardware.ram_history.remove(0);
             }
             st.hardware.ram_history.push(ram_pct);
-        }
-
-        if tick_count % 3 == 0 {
-            storage::save_runtime_telemetry(&RuntimeTelemetry {
+            RuntimeTelemetry {
                 wifi_ssid: cached_wifi.0.clone(),
                 wifi_signal: cached_wifi.1,
+                wifi_on: st.wifi_radio_on,
+                bluetooth_on: st.bluetooth_radio_on,
+                brightness_pct: st.brightness.level,
+                night_light_on: st.night_light_on,
+                volume_pct: (st.volume.level * 100.0).round() as u8,
+                muted: st.volume.muted,
                 down_bps: (down_kbps * 1024.0) as u64,
                 up_bps: (up_kbps * 1024.0) as u64,
                 mic_active,
                 cam_active,
+                active_lyric: st.active_lyric.clone(),
                 tray_apps: cached_tray.clone(),
-            });
+            }
+        };
+
+        if tick_count % 3 == 0 {
+            storage::save_runtime_telemetry(&rt_snapshot);
         }
 
         // 5. Screen time accumulator (roughly 1s ticks every 2nd loop = 1.4s -> flush every 20s)
@@ -598,12 +626,18 @@ fn discover_tray_apps() -> Vec<TrayAppSnapshot> {
         }
         let exe_path = String::from_utf16_lossy(&buf[..len as usize]);
         let exe = exe_path.rsplit('\\').next().unwrap_or(&exe_path);
+        let path_lower = exe_path.to_ascii_lowercase();
+        if path_lower.contains("\\windows\\systemapps\\")
+            || path_lower.contains("\\driverstore\\")
+            || path_lower.contains("\\windowsapps\\")
+            || path_lower.contains("\\asus\\")
+        {
+            return BOOL(1);
+        }
         let lower = exe.to_ascii_lowercase();
-        if matches!(
+        if lower.contains("lumora") || matches!(
             lower.as_str(),
-            "lumora-overlay.exe"
-                | "lumora-control.exe"
-                | "svchost.exe"
+            "svchost.exe"
                 | "csrss.exe"
                 | "dwm.exe"
                 | "explorer.exe"
@@ -611,6 +645,7 @@ fn discover_tray_apps() -> Vec<TrayAppSnapshot> {
                 | "searchhost.exe"
                 | "startmenuexperiencehost.exe"
                 | "textinputhost.exe"
+                | "applicationframehost.exe"
         ) {
             return BOOL(1);
         }
@@ -630,6 +665,9 @@ fn discover_tray_apps() -> Vec<TrayAppSnapshot> {
             "slack.exe" => "Slack",
             "teams.exe" | "ms-teams.exe" => "Teams",
             _ => {
+                if !IsWindowVisible(hwnd).as_bool() {
+                    return BOOL(1);
+                }
                 let mut tbuf = [0u16; 64];
                 let tlen = GetWindowTextW(hwnd, &mut tbuf);
                 if tlen <= 0 {

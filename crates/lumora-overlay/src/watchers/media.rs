@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use lumora_core::RgbaColor;
+use crate::lyrics;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
@@ -164,12 +165,25 @@ fn media_loop() {
                 art_gen = art_gen.wrapping_add(1);
             }
 
+            let lyric_pair = if !title.is_empty() {
+                lyrics::request_lyrics_if_needed(&artist, &title, dur_sec);
+                lyrics::current_lyric_lines(&artist, &title, pos_sec)
+            } else {
+                None
+            };
             let mut st = GLOBAL_STATE.lock().unwrap();
             st.media_sources = source_entries;
             st.media.active = !title.is_empty() || is_playing;
             st.media.is_playing = is_playing;
             if is_playing {
                 st.media.last_playing_at = Some(Instant::now());
+            }
+            if let Some((cur, nxt)) = lyric_pair {
+                st.active_lyric = cur;
+                st.next_lyric = nxt.unwrap_or_default();
+            } else {
+                st.active_lyric.clear();
+                st.next_lyric.clear();
             }
             st.media.title = title;
             st.media.artist = artist;
@@ -193,6 +207,8 @@ fn media_loop() {
             st.media.active = false;
             st.media.is_playing = false;
             st.media.last_playing_at = None;
+            st.active_lyric.clear();
+            st.next_lyric.clear();
         }
 
         std::thread::sleep(Duration::from_millis(320));

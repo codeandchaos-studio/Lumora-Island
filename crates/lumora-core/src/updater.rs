@@ -304,14 +304,11 @@ mod winhttp {
 pub fn check_latest_github_release(current_version: &str) -> Option<ReleaseUpdateInfo> {
     #[cfg(windows)]
     {
-        let bytes = winhttp::https_get_bytes(
+        let body = fetch_https_text_with_headers(
             crate::brand::GITHUB_RELEASES_API,
             "Accept: application/vnd.github+json\r\n",
-            None,
-            |_, _| {},
         )
         .ok()?;
-        let body = String::from_utf8(bytes).ok()?;
         parse_release_json(current_version, &body)
     }
     #[cfg(not(windows))]
@@ -319,6 +316,37 @@ pub fn check_latest_github_release(current_version: &str) -> Option<ReleaseUpdat
         let _ = current_version;
         None
     }
+}
+
+pub fn fetch_https_text(url: &str) -> Result<String, String> {
+    fetch_https_text_with_headers(url, "")
+}
+
+pub fn fetch_https_text_with_headers(url: &str, extra_headers: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let bytes = winhttp::https_get_bytes(url, extra_headers, None, |_, _| {})?;
+        String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 response: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (url, extra_headers);
+        Err("Unsupported platform".to_string())
+    }
+}
+
+pub fn url_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for b in raw.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
 }
 
 pub fn download_update_binary(
