@@ -5,7 +5,7 @@ pub const STUDIO_TAGLINE: &str = "we build stuff.";
 pub const STUDIO_TEAM_SUMMARY: &str = "Independent collective of three developers";
 pub const PRODUCT_NAME: &str = "Lumora Island";
 pub const PRODUCT_TAGLINE: &str = "Liquid Glass & Live Widgets.";
-pub const PRODUCT_DESCRIPTION: &str = "Liquid Glass desktop dock, dynamic top island, Launchpad, and 120+ live widgets for Windows.";
+pub const PRODUCT_DESCRIPTION: &str = "Liquid Glass Dynamic Top Island, Launchpad, and 116 live widgets for Windows.";
 pub const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LICENSE_SUMMARY: &str = "Code & Chaos Source-Available View-Only License (All Rights Reserved)";
 

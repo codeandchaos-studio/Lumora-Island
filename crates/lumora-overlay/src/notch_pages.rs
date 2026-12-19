@@ -229,7 +229,7 @@ pub unsafe fn draw_home_page(
                 r.draw_text(&format!("{mark}  {}", n.text), nrc, &nf, if n.done { &secb } else { &fgb });
             }
             if user_data.notes.is_empty() {
-                r.draw_text("Use Control Center -> Notch to add tasks", D2D_RECT_F { left: c3.left + 12.0, top: c3.top + 46.0, right: c3.right - 12.0, bottom: c3.top + 70.0 }, &nf, &secb);
+                r.draw_text("Use Control Center -> Notch Studio to add tasks", D2D_RECT_F { left: c3.left + 12.0, top: c3.top + 46.0, right: c3.right - 12.0, bottom: c3.top + 70.0 }, &nf, &secb);
             }
         }
     } else {

@@ -15,7 +15,7 @@ unsafe fn draw_input_box(
     st.hits.push(HitBox { rect, action: focus_action });
     if let (Ok(bg), Ok(bd)) = (
         ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, if active { 0.09 } else { 0.05 }), None),
-        ui.rt.CreateSolidColorBrush(&c(if active { 0x38BDF8 } else { 0xFFFFFF }, if active { 0.80 } else { 0.14 }), None),
+        ui.rt.CreateSolidColorBrush(&c(if active { 0xF5F5F7 } else { 0xFFFFFF }, if active { 0.80 } else { 0.14 }), None),
     ) {
         let rr = D2D1_ROUNDED_RECT { rect, radiusX: 10.0, radiusY: 10.0 };
         ui.rt.FillRoundedRectangle(&rr, &bg);
@@ -28,7 +28,7 @@ unsafe fn draw_input_box(
     } else {
         draft.to_string()
     };
-    let col = if draft.is_empty() && !active { c(0x94A3B8, 0.85) } else { c(0xF8FAFC, 1.0) };
+    let col = if draft.is_empty() && !active { c(0x98989D, 0.85) } else { c(0xF8FAFC, 1.0) };
     ui.draw_text("Segoe UI Variable Text", &label, D2D_RECT_F { left: rect.left + 12.0, right: rect.right - 12.0, ..rect }, 12.2, 0, 0, col);
 }
 
@@ -63,7 +63,7 @@ pub unsafe fn draw_workspace_tab(
     ui.draw_btn(add_rc, "Add Task", true, h_add);
 
     if notes.is_empty() {
-        ui.draw_text("Segoe UI Variable Text", "No tasks yet. Type one above and press Add Task.", D2D_RECT_F { left: cx + 18.0, top: y + 92.0, right: cx + cw - 18.0, bottom: y + 122.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+        ui.draw_text("Segoe UI Variable Text", "No tasks yet. Type one above and press Add Task.", D2D_RECT_F { left: cx + 18.0, top: y + 92.0, right: cx + cw - 18.0, bottom: y + 122.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
     } else {
         for (i, note) in notes.iter().take(5).enumerate() {
             let ry = y + 90.0 + (i as f32) * 34.0;
@@ -103,7 +103,7 @@ pub unsafe fn draw_workspace_tab(
     ui.draw_btn(clr_rc, "Clear", false, h_clr);
 
     if clips.is_empty() {
-        ui.draw_text("Segoe UI Variable Text", "Copied text, links, and images appear here.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+        ui.draw_text("Segoe UI Variable Text", "Copied text, links, and images appear here.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
     } else {
         for (i, item) in clips.iter().take(6).enumerate() {
             let ry = y + 50.0 + (i as f32) * 34.0;
@@ -146,7 +146,7 @@ pub unsafe fn draw_workspace_tab(
     ui.draw_btn(fld_rc, "Open Folder", false, h_fl);
 
     if shelf.is_empty() {
-        ui.draw_text("Segoe UI Variable Text", "Drag files to the top bezel or click Add File above.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+        ui.draw_text("Segoe UI Variable Text", "Drag files to the top bezel or click Add File above.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
     } else {
         for (i, item) in shelf.iter().take(5).enumerate() {
             let ry = y + 50.0 + (i as f32) * 34.0;
@@ -194,7 +194,7 @@ pub unsafe fn draw_workspace_tab(
     ui.draw_btn(add_rem_rc, "Add Reminder", true, h_ar);
 
     if rems.is_empty() {
-        ui.draw_text("Segoe UI Variable Text", "No reminders scheduled. Times like '6 pm' or 'in 20m' are detected automatically.", D2D_RECT_F { left: cx + 18.0, top: y + 92.0, right: cx + cw - 18.0, bottom: y + 122.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+        ui.draw_text("Segoe UI Variable Text", "No reminders scheduled. Times like '6 pm' or 'in 20m' are detected automatically.", D2D_RECT_F { left: cx + 18.0, top: y + 92.0, right: cx + cw - 18.0, bottom: y + 122.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
     } else {
         for (i, rem) in rems.iter().take(5).enumerate() {
             let ry = y + 90.0 + (i as f32) * 34.0;
@@ -243,7 +243,7 @@ pub unsafe fn draw_workspace_tab(
     ui.draw_btn(add_qn_rc, "Save Note", true, h_aqn);
 
     if qnotes.is_empty() {
-        ui.draw_text("Segoe UI Variable Text", "No quick notes saved yet.", D2D_RECT_F { left: cx + 18.0, top: y + 92.0, right: cx + cw - 18.0, bottom: y + 122.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+        ui.draw_text("Segoe UI Variable Text", "No quick notes saved yet.", D2D_RECT_F { left: cx + 18.0, top: y + 92.0, right: cx + cw - 18.0, bottom: y + 122.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
     } else {
         for (i, qn) in qnotes.iter().take(4).enumerate() {
             let ry = y + 90.0 + (i as f32) * 34.0;
@@ -291,7 +291,7 @@ pub unsafe fn draw_workspace_tab(
     } else {
         format!("Showing {} upcoming calendar event(s):", events.len().min(4))
     };
-    ui.draw_text("Segoe UI Variable Text", &cal_hint, D2D_RECT_F { left: cx + 18.0, top: y + 130.0, right: cx + cw - 18.0, bottom: y + 150.0 }, 11.5, 0, 0, c(0x7DD3FC, 0.95));
+    ui.draw_text("Segoe UI Variable Text", &cal_hint, D2D_RECT_F { left: cx + 18.0, top: y + 130.0, right: cx + cw - 18.0, bottom: y + 150.0 }, 11.5, 0, 0, c(0xAEAEB2, 0.95));
 
     for (i, ev) in events.iter().take(4).enumerate() {
         let ry = y + 156.0 + (i as f32) * 34.0;
@@ -360,7 +360,7 @@ pub unsafe fn draw_notifications_tab(
     ui.draw_btn(clr_rc, "Clear All", false, h_c);
 
     if notifs.is_empty() {
-        ui.draw_text("Segoe UI Variable Text", "Incoming Windows alerts will appear here and in Notch -> Alerts.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 88.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+        ui.draw_text("Segoe UI Variable Text", "Incoming Windows alerts will appear here and in Notch -> Alerts.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 88.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
     } else {
         for (i, n) in notifs.iter().take(8).enumerate() {
             let ry = y + 50.0 + (i as f32) * 38.0;
@@ -389,7 +389,7 @@ pub unsafe fn draw_tools_tab(
     cw: f32,
 ) -> f32 {
     let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 178.0 };
-    ui.draw_card(c1, "Quick Action Dock (Launch Direct From Notch)");
+    ui.draw_card(c1, "Quick Action Bar (Launch Direct From Notch)");
     ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Show Quick Action Bar in Overview", "One-click Windows utilities right inside the top bar", st.settings.quick_actions_enabled, "quick_actions_enabled");
 
     let tools = [
@@ -449,74 +449,6 @@ pub unsafe fn draw_tools_tab(
     y + c2_h + 16.0
 }
 
-pub unsafe fn draw_dock_tab(
-    ui: &ControlUi,
-    st: &mut ControlState,
-    cx: f32,
-    mut y: f32,
-    cw: f32,
-) -> f32 {
-    let s = &st.settings.clone();
-    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 470.0 };
-    ui.draw_card(c1, "Floating Liquid Glass Dock & Taskbar Integration");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Enable Liquid Glass Dock", "Show floating optical glass dock along your chosen screen edge", s.dock_enabled, "dock_enabled");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 84.0, cw - 36.0, "Replace Windows Taskbar", "Hide native taskbar when active; auto-restores cleanly on off or exit", s.dock_replace_taskbar, "dock_replace_taskbar");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 128.0, cw - 36.0, "Auto-Hide Dock", "Slide dock below the bezel until cursor approaches", s.dock_auto_hide, "dock_auto_hide");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 172.0, cw - 36.0, "Show Live Widgets in Dock", "Display Left/Right live widget pills flanking apps", s.dock_show_widgets, "dock_show_widgets");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 216.0, cw - 36.0, "Only-Apps Mini Pill Mode", "Collapse widgets down to a compact floating apps capsule", s.dock_only_apps_pill, "dock_only_apps_pill");
-
-    ui.draw_chip_group(&mut st.hits, cx + 18.0, y + 266.0, cw - 36.0, "Dock Screen Edge", &[
-        ("Bottom Edge", s.dock_edge == lumora_core::DockEdge::Bottom, Action::SetDockEdge(lumora_core::DockEdge::Bottom)),
-        ("Left Edge", s.dock_edge == lumora_core::DockEdge::Left, Action::SetDockEdge(lumora_core::DockEdge::Left)),
-        ("Right Edge", s.dock_edge == lumora_core::DockEdge::Right, Action::SetDockEdge(lumora_core::DockEdge::Right)),
-    ]);
-
-    ui.draw_slider(&mut st.hits, cx + 18.0, y + 328.0, cw - 36.0, "Dock Icon Size", &format!("{:.0} px", s.dock_size), s.dock_size, 36.0, 68.0, "dock_size");
-    ui.draw_slider(&mut st.hits, cx + 18.0, y + 378.0, cw - 36.0, "Hover Magnification", &format!("{:.2}x", s.dock_magnification), s.dock_magnification, 1.0, 1.75, "dock_magnification");
-
-    let rst_tb_rc = D2D_RECT_F { left: cx + 18.0, top: y + 424.0, right: cx + 248.0, bottom: y + 456.0 };
-    let h_tb = st.hovered_idx == Some(st.hits.len());
-    st.hits.push(HitBox { rect: rst_tb_rc, action: Action::RestoreWindowsTaskbar });
-    ui.draw_btn(rst_tb_rc, "Restore Windows Taskbar Now", false, h_tb);
-    y += 486.0;
-
-    let apps = st.settings.dock_pinned_apps.clone();
-    let vis_apps = apps.len().min(10);
-    let c2_h = 98.0 + (vis_apps.max(1) as f32) * 34.0;
-    let c2 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + c2_h };
-    ui.draw_card(c2, &format!("Pinned Dock Apps ({})", apps.len()));
-
-    let add_rc = D2D_RECT_F { left: cx + cw - 278.0, top: y + 12.0, right: cx + cw - 150.0, bottom: y + 38.0 };
-    let h_add = st.hovered_idx == Some(st.hits.len());
-    st.hits.push(HitBox { rect: add_rc, action: Action::AddDockApp });
-    ui.draw_btn(add_rc, "Add App (.exe)...", true, h_add);
-
-    let def_rc = D2D_RECT_F { left: cx + cw - 142.0, top: y + 12.0, right: cx + cw - 18.0, bottom: y + 38.0 };
-    let h_def = st.hovered_idx == Some(st.hits.len());
-    st.hits.push(HitBox { rect: def_rc, action: Action::ResetDockApps });
-    ui.draw_btn(def_rc, "Reset Defaults", false, h_def);
-
-    if apps.is_empty() {
-        ui.draw_text("Segoe UI Variable Text", "No apps pinned yet. Click Add App above or Reset Defaults.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
-    } else {
-        for (i, app) in apps.iter().take(10).enumerate() {
-            let ry = y + 50.0 + (i as f32) * 34.0;
-            let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 102.0, bottom: ry + 28.0 };
-            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
-                ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
-            }
-            ui.draw_text("Segoe UI Variable Text", &format!("{}   ({})", app.name, app.target), D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 8.0, ..row_rc }, 11.8, 1, 0, c(0xE2E8F0, 1.0));
-
-            let rm_rc = D2D_RECT_F { left: cx + cw - 94.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
-            let h_rm = st.hovered_idx == Some(st.hits.len());
-            st.hits.push(HitBox { rect: rm_rc, action: Action::RemoveDockApp(i) });
-            ui.draw_btn(rm_rc, "Remove", false, h_rm);
-        }
-    }
-
-    y + c2_h + 16.0
-}
-
 pub unsafe fn draw_window_layouts_card(
     ui: &ControlUi,
     st: &mut ControlState,
@@ -534,7 +466,7 @@ pub unsafe fn draw_window_layouts_card(
     st.hits.push(HitBox { rect: svl_rc, action: Action::SaveWindowLayoutNow });
     ui.draw_btn(svl_rc, "Save Current Windows", true, h_svl);
     if layouts.is_empty() {
-        ui.draw_text("Segoe UI Variable Text", "Save window positions across monitors and restore them in 1 click.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+        ui.draw_text("Segoe UI Variable Text", "Save window positions across monitors and restore them in 1 click.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
     } else {
         for (i, ly) in layouts.iter().take(5).enumerate() {
             let ry = y + 50.0 + (i as f32) * 34.0;

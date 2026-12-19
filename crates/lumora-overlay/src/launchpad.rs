@@ -319,7 +319,7 @@ fn render_launchpad(hwnd: HWND, st: &mut LpState) {
                 draw_txt("Uninstall", D2D_RECT_F { left: rc.right - 84.0, top: rc.top, right: rc.right - 10.0, bottom: rc.bottom }, 11.2, true, 1, cols.accent);
             }
         } else {
-            let pinned_targets: Vec<String> = settings.dock_pinned_apps.iter().map(|a| a.name.to_ascii_lowercase()).collect();
+            let pinned_targets: [&str; 6] = ["files", "explorer", "edge", "terminal", "code", "settings"];
             let filtered: Vec<usize> = st
                 .apps
                 .iter()
@@ -330,7 +330,10 @@ fn render_launchpad(hwnd: HWND, st: &mut LpState) {
                     }
                     match st.cat {
                         LpCat::All => true,
-                        LpCat::Pinned => pinned_targets.iter().any(|p| a.label.to_ascii_lowercase().contains(p)),
+                        LpCat::Pinned => {
+                            let low = a.label.to_ascii_lowercase();
+                            pinned_targets.iter().any(|p| low.contains(p))
+                        }
                         cat => categorize_app(&a.label) == cat,
                     }
                 })

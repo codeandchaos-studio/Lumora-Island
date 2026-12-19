@@ -12,11 +12,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lumora_core::{
     AVATARS, AccentMode, AnimationStyle, AvatarGroup, BackdropMaterial, CONTROL_MUTEX_NAME,
-    ClockFormat, ContourBorderMode, DockEdge, DockPinnedApp, EdgeLightMode, LumoraUserData,
-    NoteItem, NotificationHistoryItem, OFFICIAL_WEBSITE_URL, PRODUCT_TAGLINE, PRODUCT_VERSION,
-    Position, ProgressStyle, QuickNote, RgbaColor, RuntimeTelemetry, STUDIO_NAME, STUDIO_TAGLINE,
-    Settings, ShapeStyle, ShelfItem, SpectrumStyle, THEME_PALETTES, calendar, credentials, ipc,
-    prayer, reminders, storage, updater, wallpapers, widgets,
+    ClockFormat, ContourBorderMode, EdgeLightMode, LumoraUserData, NoteItem,
+    NotificationHistoryItem, OFFICIAL_WEBSITE_URL, PRODUCT_TAGLINE, PRODUCT_VERSION, Position,
+    ProgressStyle, QuickNote, RgbaColor, RuntimeTelemetry, STUDIO_NAME, STUDIO_TAGLINE, Settings,
+    ShapeStyle, ShelfItem, SpectrumStyle, THEME_PALETTES, calendar, credentials, ipc, prayer,
+    reminders, storage, updater, wallpapers, widgets,
 };
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{Interface, PCWSTR};
@@ -31,7 +31,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
-    D2D1_LINE_JOIN_ROUND, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget,
     ID2D1Factory, ID2D1RenderTarget, ID2D1StrokeStyle,
@@ -45,8 +46,31 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE,
+    DwmSetWindowAttribute,
 };
+
+#[repr(C)]
+struct DwmMargins {
+    cx_left_width: i32,
+    cx_right_width: i32,
+    cy_top_height: i32,
+    cy_bottom_height: i32,
+}
+
+unsafe fn extend_dwm_glass_frame(hwnd: HWND) {
+    let lib = windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::w!("dwmapi.dll"));
+    if let Ok(hmod) = lib {
+        if let Some(p) = windows::Win32::System::LibraryLoader::GetProcAddress(
+            hmod,
+            windows::core::s!("DwmExtendFrameIntoClientArea"),
+        ) {
+            let func: unsafe extern "system" fn(HWND, *const DwmMargins) -> i32 = std::mem::transmute(p);
+            let margins = DwmMargins { cx_left_width: -1, cx_right_width: -1, cy_top_height: -1, cy_bottom_height: -1 };
+            let _ = func(hwnd, &margins);
+        }
+    }
+}
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC,
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, HBITMAP, HDC,
@@ -115,7 +139,6 @@ const NOTCH_PAGE_SPECS: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SurfaceMode {
     Notch,
-    Dock,
     Themes,
 }
 
@@ -124,13 +147,11 @@ pub(crate) enum NavTab {
     Overview = 0,
     Workspace = 1,
     Widgets = 2,
-    Dock = 3,
     Notifications = 4,
     Tools = 5,
     Identity = 6,
     Geometry = 7,
     Themes = 8,
-    Motion = 9,
     Modules = 10,
     About = 11,
     Profiles = 12,
@@ -182,8 +203,7 @@ pub(crate) enum Action {
     SelectWallpaper(usize),
     ShuffleWallpaper,
     SetWidgetCat(usize),
-    ToggleDockWidget(usize),
-    SetDockEdge(DockEdge),
+    ToggleNotchWidget(usize),
     SaveWindowLayoutNow,
     RestoreWindowLayout(usize),
     DeleteWindowLayout(u64),
@@ -209,10 +229,6 @@ pub(crate) enum Action {
     DeleteQuickNote(u64),
     FocusCalendarUrlInput,
     SyncCalendarIcs,
-    RestoreWindowsTaskbar,
-    AddDockApp,
-    RemoveDockApp(usize),
-    ResetDockApps,
     ToggleClearPinned,
     ClearControlClipboard,
     PinControlClip(u64),
@@ -236,7 +252,6 @@ pub(crate) enum Action {
     OpenWebsite,
     ToggleNotchPage(usize),
     ExtractWallpaperAccent,
-    SetDockModuleStyle(bool),
     SetWaterGoal(u32),
     Slider(&'static str, f32, f32),
 }
@@ -689,54 +704,89 @@ impl ControlUi {
     }
 
     pub(crate) unsafe fn draw_card(&self, rect: D2D_RECT_F, title: &str) {
-        if let (Ok(bg), Ok(bd), Ok(rim)) = (
-            self.rt.CreateSolidColorBrush(&c(0x161B26, 0.72), None),
-            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.11), None),
-            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.20), None),
-        ) {
-            let rr = D2D1_ROUNDED_RECT { rect, radiusX: 16.0, radiusY: 16.0 };
-            self.rt.FillRoundedRectangle(&rr, &bg);
-            self.rt.DrawRoundedRectangle(&rr, &bd, 0.9, None);
-            self.rt.DrawLine(
-                D2D_POINT_2F { x: rect.left + 16.0, y: rect.top + 1.0 },
-                D2D_POINT_2F { x: rect.right - 16.0, y: rect.top + 1.0 },
-                &rim,
-                0.9,
-                None,
-            );
+        let shadow_rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: rect.left - 1.5,
+                top: rect.top - 0.5,
+                right: rect.right + 1.5,
+                bottom: rect.bottom + 2.5,
+            },
+            radiusX: 19.5,
+            radiusY: 19.5,
+        };
+        if let Ok(sh) = self.rt.CreateSolidColorBrush(&c(0x000000, 0.24), None) {
+            self.rt.FillRoundedRectangle(&shadow_rr, &sh);
         }
+
+        let rr = D2D1_ROUNDED_RECT { rect, radiusX: 18.0, radiusY: 18.0 };
+        if let Ok(bg) = self.rt.CreateSolidColorBrush(&c(0x1C1C21, 0.72), None) {
+            self.rt.FillRoundedRectangle(&rr, &bg);
+        }
+
+        // Subtle inner Liquid Glass surface sheen
+        let sheen_stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: c(0xFFFFFF, 0.06) },
+            D2D1_GRADIENT_STOP { position: 0.5, color: c(0xFFFFFF, 0.012) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: c(0xFFFFFF, 0.025) },
+        ];
+        if let Ok(sc) = self.rt.CreateGradientStopCollection(&sheen_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+            let lp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: rect.left, y: rect.top },
+                endPoint: D2D_POINT_2F { x: rect.left, y: rect.bottom },
+            };
+            if let Ok(lbr) = self.rt.CreateLinearGradientBrush(&lp, None, &sc) {
+                self.rt.FillRoundedRectangle(&rr, &lbr);
+            }
+        }
+
+        // Diagonal specular Liquid Glass catchlight stroke
+        let rim_stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: c(0xFFFFFF, 0.28) },
+            D2D1_GRADIENT_STOP { position: 0.45, color: c(0xFFFFFF, 0.05) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: c(0xFFFFFF, 0.14) },
+        ];
+        if let Ok(sc) = self.rt.CreateGradientStopCollection(&rim_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+            let lp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: rect.left, y: rect.top },
+                endPoint: D2D_POINT_2F { x: rect.right, y: rect.bottom },
+            };
+            if let Ok(rbr) = self.rt.CreateLinearGradientBrush(&lp, None, &sc) {
+                self.rt.DrawRoundedRectangle(&rr, &rbr, 1.0, None);
+            }
+        }
+
         if !title.is_empty() {
             self.draw_text(
-                "Bahnschrift",
+                "Segoe UI Variable Display",
                 title,
                 D2D_RECT_F {
-                    left: rect.left + 18.0,
+                    left: rect.left + 20.0,
                     top: rect.top + 12.0,
-                    right: rect.right - 18.0,
-                    bottom: rect.top + 34.0,
+                    right: rect.right - 20.0,
+                    bottom: rect.top + 35.0,
                 },
-                13.5,
+                14.0,
                 2,
                 0,
-                c(0xF8FAFC, 1.0),
+                c(0xF5F5F7, 0.98),
             );
         }
     }
 
     pub(crate) unsafe fn draw_btn(&self, rect: D2D_RECT_F, label: &str, primary: bool, hovered: bool) {
-        let rad = ((rect.bottom - rect.top) * 0.44).min(12.0);
+        let rad = (rect.bottom - rect.top) * 0.48;
         let rr = D2D1_ROUNDED_RECT { rect, radiusX: rad, radiusY: rad };
         let (bg_col, bd_col, txt_col) = if primary {
             (
-                c(if hovered { 0x3B82F6 } else { 0x2563EB }, 0.92),
-                c(0xFFFFFF, 0.28),
+                c(if hovered { 0x2897FF } else { 0x0A84FF }, 0.90),
+                c(0xFFFFFF, if hovered { 0.36 } else { 0.24 }),
                 c(0xFFFFFF, 1.0),
             )
         } else {
             (
                 c(0xFFFFFF, if hovered { 0.14 } else { 0.08 }),
-                c(0xFFFFFF, if hovered { 0.24 } else { 0.14 }),
-                c(0xF1F5F9, 1.0),
+                c(0xFFFFFF, if hovered { 0.24 } else { 0.13 }),
+                c(0xF5F5F7, 0.96),
             )
         };
         if let (Ok(b_br), Ok(bd_br)) = (
@@ -768,7 +818,7 @@ impl ControlUi {
             12.8,
             1,
             0,
-            c(0xF8FAFC, 1.0),
+            c(0xF5F5F7, 0.98),
         );
         self.draw_text(
             "Segoe UI Variable Text",
@@ -777,25 +827,25 @@ impl ControlUi {
             11.0,
             0,
             0,
-            c(0x94A3B8, 0.88),
+            c(0x98989D, 0.92),
         );
 
-        let sw_rc = D2D_RECT_F { left: x + w - 46.0, top: y + 10.0, right: x + w, bottom: y + 34.0 };
+        let sw_rc = D2D_RECT_F { left: x + w - 44.0, top: y + 10.0, right: x + w, bottom: y + 34.0 };
         hits.push(HitBox { rect: row_rc, action: Action::ToggleBool(key) });
 
         if let (Ok(bg), Ok(bd), Ok(knob)) = (
-            self.rt.CreateSolidColorBrush(&if on { c(0x0EA5E9, 0.92) } else { c(0xFFFFFF, 0.12) }, None),
-            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, if on { 0.30 } else { 0.18 }), None),
-            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, if on { 0.98 } else { 0.78 }), None),
+            self.rt.CreateSolidColorBrush(&if on { c(0x30D158, 0.94) } else { c(0xFFFFFF, 0.13) }, None),
+            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, if on { 0.28 } else { 0.15 }), None),
+            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, if on { 0.99 } else { 0.86 }), None),
         ) {
             self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: sw_rc, radiusX: 12.0, radiusY: 12.0 }, &bg);
-            self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: sw_rc, radiusX: 12.0, radiusY: 12.0 }, &bd, 0.85, None);
+            self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: sw_rc, radiusX: 12.0, radiusY: 12.0 }, &bd, 0.8, None);
             let kx = if on { sw_rc.right - 12.0 } else { sw_rc.left + 12.0 };
             self.rt.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: kx, y: (sw_rc.top + sw_rc.bottom) * 0.5 },
-                    radiusX: 8.5,
-                    radiusY: 8.5,
+                    radiusX: 9.0,
+                    radiusY: 9.0,
                 },
                 &knob,
             );
@@ -822,40 +872,49 @@ impl ControlUi {
             12.5,
             1,
             0,
-            c(0xF8FAFC, 1.0),
+            c(0xF5F5F7, 0.98),
         );
         self.draw_text(
             "Consolas",
             val_label,
             D2D_RECT_F { left: x + w - 86.0, top: y, right: x + w, bottom: y + 20.0 },
-            11.5,
+            11.4,
             1,
             2,
-            c(0x7DD3FC, 0.95),
+            c(0xAEAEB2, 0.96),
         );
 
-        let track = D2D_RECT_F { left: x, top: y + 26.0, right: x + w, bottom: y + 32.0 };
+        let track = D2D_RECT_F { left: x, top: y + 27.0, right: x + w, bottom: y + 31.0 };
         let hit_rc = D2D_RECT_F { left: x - 4.0, top: y + 18.0, right: x + w + 4.0, bottom: y + 40.0 };
         hits.push(HitBox { rect: hit_rc, action: Action::Slider(key, min, max) });
 
         let ratio = ((val - min) / (max - min).max(0.001)).clamp(0.0, 1.0);
-        if let (Ok(t_br), Ok(f_br), Ok(k_br)) = (
+        if let (Ok(t_br), Ok(f_br), Ok(halo), Ok(k_br)) = (
             self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.14), None),
-            self.rt.CreateSolidColorBrush(&c(0x38BDF8, 0.92), None),
-            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.98), None),
+            self.rt.CreateSolidColorBrush(&c(0xF5F5F7, 0.90), None),
+            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.20), None),
+            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.99), None),
         ) {
-            self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 3.0, radiusY: 3.0 }, &t_br);
+            self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 2.0, radiusY: 2.0 }, &t_br);
             let fw = (w * ratio).max(4.0);
             self.rt.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: x + fw, ..track }, radiusX: 3.0, radiusY: 3.0 },
+                &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: x + fw, ..track }, radiusX: 2.0, radiusY: 2.0 },
                 &f_br,
             );
             let kx = x + w * ratio;
             self.rt.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: kx, y: y + 29.0 },
-                    radiusX: 7.0,
-                    radiusY: 7.0,
+                    radiusX: 9.2,
+                    radiusY: 9.2,
+                },
+                &halo,
+            );
+            self.rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: kx, y: y + 29.0 },
+                    radiusX: 6.4,
+                    radiusY: 6.4,
                 },
                 &k_br,
             );
@@ -878,7 +937,7 @@ impl ControlUi {
             12.5,
             1,
             0,
-            c(0xF8FAFC, 1.0),
+            c(0xF5F5F7, 0.98),
         );
         let gap = 8.0;
         let cw = (w - gap * (items.len().saturating_sub(1) as f32)) / items.len().max(1) as f32;
@@ -887,17 +946,17 @@ impl ControlUi {
             let rc = D2D_RECT_F { left: cx0, top: y + 24.0, right: cx0 + cw, bottom: y + 54.0 };
             hits.push(HitBox { rect: rc, action: *act });
             let (bg_col, bd_col, txt_col) = if *active {
-                (c(0xF8FAFC, 0.95), c(0xFFFFFF, 0.55), c(0x0B0F17, 1.0))
+                (c(0xF5F5F7, 0.96), c(0xFFFFFF, 0.55), c(0x111114, 1.0))
             } else {
-                (c(0xFFFFFF, 0.08), c(0xFFFFFF, 0.14), c(0xE2E8F0, 0.88))
+                (c(0xFFFFFF, 0.075), c(0xFFFFFF, 0.13), c(0xE5E5EA, 0.88))
             };
             if let (Ok(bg), Ok(bd)) = (
                 self.rt.CreateSolidColorBrush(&bg_col, None),
                 self.rt.CreateSolidColorBrush(&bd_col, None),
             ) {
-                let rr = D2D1_ROUNDED_RECT { rect: rc, radiusX: 13.0, radiusY: 13.0 };
+                let rr = D2D1_ROUNDED_RECT { rect: rc, radiusX: 15.0, radiusY: 15.0 };
                 self.rt.FillRoundedRectangle(&rr, &bg);
-                self.rt.DrawRoundedRectangle(&rr, &bd, 0.9, None);
+                self.rt.DrawRoundedRectangle(&rr, &bd, 0.85, None);
             }
             self.draw_text(
                 "Segoe UI Variable Text",
@@ -913,18 +972,13 @@ impl ControlUi {
 
     unsafe fn draw_preview_stage(&self, x: f32, y: f32, w: f32, settings: &Settings) {
         let stage = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + 124.0 };
-        if let (Ok(bg), Ok(bd), Ok(bezel)) = (
-            self.rt.CreateSolidColorBrush(&c(0x0D1119, 0.85), None),
-            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.12), None),
-            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.18), None),
+        let rr = D2D1_ROUNDED_RECT { rect: stage, radiusX: 18.0, radiusY: 18.0 };
+        if let (Ok(bg), Ok(bd)) = (
+            self.rt.CreateSolidColorBrush(&c(0x151519, 0.74), None),
+            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.14), None),
         ) {
-            let rr = D2D1_ROUNDED_RECT { rect: stage, radiusX: 16.0, radiusY: 16.0 };
             self.rt.FillRoundedRectangle(&rr, &bg);
-            self.rt.DrawRoundedRectangle(&rr, &bd, 0.9, None);
-            self.rt.FillRectangle(
-                &D2D_RECT_F { left: x + 2.0, top: y + 1.0, right: x + w - 2.0, bottom: y + 3.0 },
-                &bezel,
-            );
+            self.rt.DrawRoundedRectangle(&rr, &bd, 0.95, None);
         }
 
         let colors = settings.resolved_colors();
@@ -998,10 +1052,10 @@ impl ControlUi {
                 );
             }
             self.draw_text(
-                "Bahnschrift",
+                "Segoe UI Variable Display",
                 &settings.display_name,
                 D2D_RECT_F { left: px + 40.0, top: py, right: px + 145.0, bottom: py + ph },
-                12.0,
+                12.2,
                 2,
                 0,
                 rgba_to_d2d(colors.fg, alpha),
@@ -1031,7 +1085,7 @@ impl ControlUi {
             11.5,
             0,
             1,
-            c(0x94A3B8, 1.0),
+            c(0x98989D, 1.0),
         );
     }
 
@@ -1066,15 +1120,16 @@ impl ControlUi {
             };
             self.rt.SetTransform(&mtx);
 
-            self.rt.Clear(Some(&c(0x090C12, 1.0)));
-            self.fill_glow(190.0, 22.0, 460.0, 250.0, c(0x42332B, 0.20));
-            self.fill_glow(WIN_W * 0.50, 28.0, 440.0, 230.0, c(0x1E3A8A, 0.16));
-            self.fill_glow(WIN_W - 100.0, 46.0, 420.0, 250.0, c(0x0EA5E9, 0.12));
+            // Smoked Apple Carbon Obsidian translucent glass base (DWM Acrylic composites behind)
+            self.rt.Clear(Some(&c(0x111114, 0.80)));
+            self.fill_glow(220.0, 26.0, 420.0, 230.0, c(0xC99F68, 0.08));
+            self.fill_glow(WIN_W * 0.52, 34.0, 440.0, 220.0, c(0x8899AA, 0.07));
+            self.fill_glow(WIN_W - 110.0, 50.0, 380.0, 230.0, c(0x6E8299, 0.07));
 
-            // Airy Top Main Header (Sidebar Removed): Brand + Frosted Pill Mode Switcher + Status & Actions
+            // Floating Frosted Top Header: Brand + 2-Segment Apple Pill Switcher + Status & Traffic Controls
             if let (Ok(hbg), Ok(hbd)) = (
-                self.rt.CreateSolidColorBrush(&c(0x0E121A, 0.84), None),
-                self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.10), None),
+                self.rt.CreateSolidColorBrush(&c(0x18181C, 0.58), None),
+                self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.08), None),
             ) {
                 self.rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: WIN_W, bottom: 70.0 }, &hbg);
                 self.rt.DrawLine(D2D_POINT_2F { x: 0.0, y: 70.0 }, D2D_POINT_2F { x: WIN_W, y: 70.0 }, &hbd, 1.0, None);
@@ -1089,33 +1144,32 @@ impl ControlUi {
                     None,
                 );
             }
-            self.draw_text("Bahnschrift", "LUMORA", D2D_RECT_F { left: 62.0, top: 15.0, right: 205.0, bottom: 37.0 }, 15.0, 2, 0, c(0xF8FAFC, 1.0));
-            let live_dot = if st.overlay_online && st.settings.enabled { c(0x22C55E, 1.0) } else { c(0x64748B, 1.0) };
+            self.draw_text("Segoe UI Variable Display", "Lumora", D2D_RECT_F { left: 62.0, top: 14.0, right: 205.0, bottom: 37.0 }, 16.5, 2, 0, c(0xF5F5F7, 0.98));
+            let live_dot = if st.overlay_online && st.settings.enabled { c(0x30D158, 1.0) } else { c(0x8E8E93, 1.0) };
             if let Ok(dbr) = self.rt.CreateSolidColorBrush(&live_dot, None) {
-                self.rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: 66.0, y: 45.0 }, radiusX: 3.2, radiusY: 3.2 }, &dbr);
+                self.rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: 66.0, y: 46.0 }, radiusX: 3.2, radiusY: 3.2 }, &dbr);
             }
             let live_sub = if st.overlay_online && st.settings.enabled {
                 format!("Live  ·  v{}", PRODUCT_VERSION)
             } else {
                 format!("Paused  ·  v{}", PRODUCT_VERSION)
             };
-            self.draw_text("Segoe UI Variable Text", &live_sub, D2D_RECT_F { left: 74.0, top: 36.0, right: 220.0, bottom: 55.0 }, 10.6, 1, 0, c(0x94A3B8, 0.95));
+            self.draw_text("Segoe UI Variable Text", &live_sub, D2D_RECT_F { left: 75.0, top: 37.0, right: 220.0, bottom: 56.0 }, 10.6, 1, 0, c(0x98989D, 0.95));
 
-            // Center 3-Segment Apple Glass Pill Switcher: [ Lumora Notch | Lumora Dock | Themes & Glass ]
-            let sw_track = D2D_RECT_F { left: 248.0, top: 15.0, right: 716.0, bottom: 55.0 };
+            // Center 2-Segment Apple Frosted Glass Pill Switcher: [ Notch Studio | Appearance & Glass ]
+            let sw_track = D2D_RECT_F { left: 288.0, top: 15.0, right: 696.0, bottom: 55.0 };
             if let (Ok(tbg), Ok(tbd)) = (
-                self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.08), None),
-                self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.16), None),
+                self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.075), None),
+                self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.15), None),
             ) {
                 let trr = D2D1_ROUNDED_RECT { rect: sw_track, radiusX: 20.0, radiusY: 20.0 };
                 self.rt.FillRoundedRectangle(&trr, &tbg);
-                self.rt.DrawRoundedRectangle(&trr, &tbd, 0.9, None);
+                self.rt.DrawRoundedRectangle(&trr, &tbd, 0.85, None);
             }
-            let seg_w = (sw_track.right - sw_track.left - 16.0) / 3.0;
+            let seg_w = (sw_track.right - sw_track.left - 12.0) / 2.0;
             let seg_specs = [
-                (SurfaceMode::Notch, "Lumora Notch"),
-                (SurfaceMode::Dock, "Lumora Dock"),
-                (SurfaceMode::Themes, "Themes & Glass"),
+                (SurfaceMode::Notch, "Notch Studio"),
+                (SurfaceMode::Themes, "Appearance & Glass"),
             ];
             for (idx, (mode, label)) in seg_specs.iter().enumerate() {
                 let x0 = sw_track.left + 4.0 + (idx as f32) * (seg_w + 4.0);
@@ -1124,11 +1178,11 @@ impl ControlUi {
                 let hov = st.hovered_idx == Some(st.hits.len());
                 st.hits.push(HitBox { rect: seg_rc, action: Action::SetSurfaceMode(*mode) });
                 if active {
-                    if let Ok(pbr) = self.rt.CreateSolidColorBrush(&c(0xF8FAFC, 0.97), None) {
+                    if let Ok(pbr) = self.rt.CreateSolidColorBrush(&c(0xF5F5F7, 0.96), None) {
                         self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: seg_rc, radiusX: 16.0, radiusY: 16.0 }, &pbr);
                     }
                 } else if hov {
-                    if let Ok(hbr) = self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.09), None) {
+                    if let Ok(hbr) = self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.085), None) {
                         self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: seg_rc, radiusX: 16.0, radiusY: 16.0 }, &hbr);
                     }
                 }
@@ -1136,26 +1190,26 @@ impl ControlUi {
                     "Segoe UI Variable Text",
                     label,
                     seg_rc,
-                    12.0,
+                    12.2,
                     2,
                     1,
-                    if active { c(0x090C12, 1.0) } else { c(0xE2E8F0, 0.88) },
+                    if active { c(0x111114, 1.0) } else { c(0xE5E5EA, 0.88) },
                 );
             }
 
-            // Top-Right Quick Polarity + Toggle Notch + Window Controls
-            let pol_rc = D2D_RECT_F { left: WIN_W - 294.0, top: 19.0, right: WIN_W - 210.0, bottom: 51.0 };
+            // Top-Right Quick Polarity + Show/Hide + Soft Circular Window Controls
+            let pol_rc = D2D_RECT_F { left: WIN_W - 292.0, top: 19.0, right: WIN_W - 208.0, bottom: 51.0 };
             let h_pol = st.hovered_idx == Some(st.hits.len());
             st.hits.push(HitBox { rect: pol_rc, action: Action::ToggleBool("notch_light_mode") });
-            self.draw_btn(pol_rc, if st.settings.notch_light_mode { "Light" } else { "Dark" }, st.settings.notch_light_mode, h_pol);
+            self.draw_btn(pol_rc, if st.settings.notch_light_mode { "Light Glass" } else { "Dark Glass" }, st.settings.notch_light_mode, h_pol);
 
-            let tog_rc = D2D_RECT_F { left: WIN_W - 202.0, top: 19.0, right: WIN_W - 96.0, bottom: 51.0 };
-            let min_rc = D2D_RECT_F { left: WIN_W - 86.0, top: 19.0, right: WIN_W - 56.0, bottom: 51.0 };
-            let cls_rc = D2D_RECT_F { left: WIN_W - 48.0, top: 19.0, right: WIN_W - 18.0, bottom: 51.0 };
+            let tog_rc = D2D_RECT_F { left: WIN_W - 200.0, top: 19.0, right: WIN_W - 96.0, bottom: 51.0 };
+            let min_rc = D2D_RECT_F { left: WIN_W - 84.0, top: 20.0, right: WIN_W - 54.0, bottom: 50.0 };
+            let cls_rc = D2D_RECT_F { left: WIN_W - 46.0, top: 20.0, right: WIN_W - 16.0, bottom: 50.0 };
 
             let h_tog = st.hovered_idx == Some(st.hits.len());
             st.hits.push(HitBox { rect: tog_rc, action: Action::ToggleNotchVisibility });
-            self.draw_btn(tog_rc, "Toggle Notch", false, h_tog);
+            self.draw_btn(tog_rc, "Show / Hide", false, h_tog);
 
             let h_min = st.hovered_idx == Some(st.hits.len());
             st.hits.push(HitBox { rect: min_rc, action: Action::Minimize });
@@ -1163,7 +1217,10 @@ impl ControlUi {
 
             let h_cls = st.hovered_idx == Some(st.hits.len());
             st.hits.push(HitBox { rect: cls_rc, action: Action::Close });
-            self.draw_btn(cls_rc, "X", false, h_cls);
+            if let Ok(cbr) = self.rt.CreateSolidColorBrush(&if h_cls { c(0xFF453A, 0.85) } else { c(0xFFFFFF, 0.08) }, None) {
+                self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cls_rc, radiusX: 15.0, radiusY: 15.0 }, &cbr);
+            }
+            self.draw_text("Segoe UI Variable Text", "x", cls_rc, 12.0, 2, 1, c(0xF5F5F7, 0.95));
 
             // Breathable Sub-Navigation Horizontal Pill Strip (y = 77..107)
             let notch_tabs: &[(NavTab, &str)] = &[
@@ -1174,18 +1231,14 @@ impl ControlUi {
                 (NavTab::Notifications, "Alerts, Tray & Tools"),
                 (NavTab::Modules, "Engine & Hotkeys"),
             ];
-            let dock_tabs: &[(NavTab, &str)] = &[
-                (NavTab::Dock, "Dock & Taskbar"),
+            let theme_tabs: &[(NavTab, &str)] = &[
+                (NavTab::Themes, "21 Glass Themes & Wallpapers"),
                 (NavTab::Widgets, "Widget Library (116)"),
                 (NavTab::Profiles, "Profiles & Layouts"),
-            ];
-            let theme_tabs: &[(NavTab, &str)] = &[
-                (NavTab::Themes, "21 Glass Themes & Extraction"),
                 (NavTab::About, "About Lumora v1.0.0"),
             ];
             let sub_tabs = match st.surface_mode {
                 SurfaceMode::Notch => notch_tabs,
-                SurfaceMode::Dock => dock_tabs,
                 SurfaceMode::Themes => theme_tabs,
             };
             let cx = 32.0;
@@ -1199,12 +1252,12 @@ impl ControlUi {
                 let hov = st.hovered_idx == Some(st.hits.len());
                 st.hits.push(HitBox { rect: prc, action: Action::SelectTab(*t) });
                 if let (Ok(bg), Ok(bd)) = (
-                    self.rt.CreateSolidColorBrush(&c(0xFFFFFF, if active { 0.16 } else if hov { 0.09 } else { 0.045 }), None),
-                    self.rt.CreateSolidColorBrush(&c(if active { 0x38BDF8 } else { 0xFFFFFF }, if active { 0.55 } else { 0.11 }), None),
+                    self.rt.CreateSolidColorBrush(&c(0xFFFFFF, if active { 0.14 } else if hov { 0.08 } else { 0.03 }), None),
+                    self.rt.CreateSolidColorBrush(&c(0xFFFFFF, if active { 0.28 } else { 0.07 }), None),
                 ) {
                     let rr = D2D1_ROUNDED_RECT { rect: prc, radiusX: 15.0, radiusY: 15.0 };
                     self.rt.FillRoundedRectangle(&rr, &bg);
-                    self.rt.DrawRoundedRectangle(&rr, &bd, if active { 1.1 } else { 0.85 }, None);
+                    self.rt.DrawRoundedRectangle(&rr, &bd, if active { 1.0 } else { 0.75 }, None);
                 }
                 self.draw_text(
                     "Segoe UI Variable Text",
@@ -1213,11 +1266,11 @@ impl ControlUi {
                     11.5,
                     if active { 2 } else { 1 },
                     1,
-                    c(if active { 0xF8FAFC } else { 0x94A3B8 }, 1.0),
+                    c(if active { 0xF5F5F7 } else { 0x98989D }, 1.0),
                 );
             }
 
-            if let Ok(line_br) = self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.08), None) {
+            if let Ok(line_br) = self.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.06), None) {
                 self.rt.DrawLine(D2D_POINT_2F { x: 0.0, y: 114.0 }, D2D_POINT_2F { x: WIN_W, y: 114.0 }, &line_br, 1.0, None);
             }
 
@@ -1236,7 +1289,7 @@ impl ControlUi {
                     let qc = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 148.0 };
                     self.draw_card(qc, "Notch Style, Polarity & Media Deck");
                     let hw = (cw - 54.0) * 0.5;
-                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, hw, "Light Glass Polarity", "Porcelain Frosted Light Glass vs Midnight Smoked Glass", s.notch_light_mode, "notch_light_mode");
+                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, hw, "Light Glass Polarity", "Porcelain Frosted Light Glass vs Smoked Obsidian", s.notch_light_mode, "notch_light_mode");
                     self.draw_toggle(&mut st.hits, cx + 36.0 + hw, y + 40.0, hw, "Home Work Mode", "Show Focus, Tasks & Shelf quick cards on Home page", s.home_work_mode, "home_work_mode");
                     self.draw_toggle(&mut st.hits, cx + 18.0, y + 88.0, hw, "Open Last Active Page", "Resume whichever notch page you opened most recently", s.notch_open_last_page, "notch_open_last_page");
                     self.draw_toggle(&mut st.hits, cx + 36.0 + hw, y + 88.0, hw, "Retro Cassette Deck", "Spinning dual-reel cassette HUD with synced lyrics", s.retro_cassette_mode, "retro_cassette_mode");
@@ -1244,7 +1297,7 @@ impl ControlUi {
 
                     let pc_h = 152.0;
                     let pc = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + pc_h };
-                    self.draw_card(pc, "Enabled Notch Pages (Click Tile to Show / Hide in Pill Switcher)");
+                    self.draw_card(pc, "Enabled Notch Pages");
                     let cols = 6usize;
                     let pg_gap = 8.0;
                     let tw = (cw - 36.0 - pg_gap * (cols as f32 - 1.0)) / cols as f32;
@@ -1258,7 +1311,26 @@ impl ControlUi {
                             || s.notch_pages_enabled.iter().any(|x| x == NOTCH_PAGE_SPECS[i].0);
                         let hov = st.hovered_idx == Some(st.hits.len());
                         st.hits.push(HitBox { rect: rc, action: Action::ToggleNotchPage(i) });
-                        self.draw_btn(rc, &format!("{} {}", if enabled { "[x]" } else { "[ ]" }, plbl), enabled, hov);
+                        if let (Ok(bg), Ok(bd)) = (
+                            self.rt.CreateSolidColorBrush(&c(0xFFFFFF, if enabled { 0.14 } else if hov { 0.08 } else { 0.04 }), None),
+                            self.rt.CreateSolidColorBrush(&c(if enabled { 0x30D158 } else { 0xFFFFFF }, if enabled { 0.55 } else { 0.11 }), None),
+                        ) {
+                            let rr = D2D1_ROUNDED_RECT { rect: rc, radiusX: 13.0, radiusY: 13.0 };
+                            self.rt.FillRoundedRectangle(&rr, &bg);
+                            self.rt.DrawRoundedRectangle(&rr, &bd, if enabled { 1.1 } else { 0.8 }, None);
+                        }
+                        if let Ok(dot) = self.rt.CreateSolidColorBrush(&if enabled { c(0x30D158, 0.96) } else { c(0xFFFFFF, 0.18) }, None) {
+                            self.rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: rc.left + 16.0, y: (rc.top + rc.bottom) * 0.5 }, radiusX: 4.0, radiusY: 4.0 }, &dot);
+                        }
+                        self.draw_text(
+                            "Segoe UI Variable Text",
+                            plbl,
+                            D2D_RECT_F { left: rc.left + 26.0, right: rc.right - 8.0, ..rc },
+                            11.5,
+                            if enabled { 2 } else { 1 },
+                            0,
+                            c(if enabled { 0xF5F5F7 } else { 0x98989D }, 1.0),
+                        );
                     }
                     y += pc_h + 16.0;
 
@@ -1272,7 +1344,7 @@ impl ControlUi {
                     self.draw_toggle(&mut st.hits, card_l.left + 18.0, y + 180.0, lw, "Auto-Slim Maximized", "Flatten into slim bar when active window maximizes", s.auto_slim_maximized, "auto_slim_maximized");
 
                     self.draw_card(card_r, "Runtime & Actions");
-                    self.draw_text("Segoe UI Variable Text", if st.portable { "Mode: Standalone Portable" } else { "Mode: Installed Desktop" }, D2D_RECT_F { left: card_r.left + 18.0, top: y + 44.0, right: card_r.right - 18.0, bottom: y + 68.0 }, 12.5, 1, 0, c(0x22D3EE, 1.0));
+                    self.draw_text("Segoe UI Variable Text", if st.portable { "Mode: Standalone Portable" } else { "Mode: Installed Desktop" }, D2D_RECT_F { left: card_r.left + 18.0, top: y + 44.0, right: card_r.right - 18.0, bottom: y + 68.0 }, 12.5, 1, 0, c(0xAEAEB2, 1.0));
                     let r_btn = D2D_RECT_F { left: card_r.left + 18.0, top: y + 88.0, right: card_r.right - 18.0, bottom: y + 126.0 };
                     let h1 = st.hovered_idx == Some(st.hits.len());
                     st.hits.push(HitBox { rect: r_btn, action: Action::RestartOverlay });
@@ -1298,8 +1370,8 @@ impl ControlUi {
                     } else {
                         format!("Wi-Fi: {}  |  Down: {spd}", st.runtime.wifi_ssid)
                     };
-                    self.draw_text("Segoe UI Variable Text", &format!("{mic_lbl}    ·    {cam_lbl}"), D2D_RECT_F { left: cx + 18.0, top: y + 40.0, right: cx + cw - 200.0, bottom: y + 62.0 }, 12.0, 1, 0, c(0xE2E8F0, 1.0));
-                    self.draw_text("Segoe UI Variable Text", &wifi_lbl, D2D_RECT_F { left: cx + 18.0, top: y + 66.0, right: cx + cw - 200.0, bottom: y + 90.0 }, 12.0, 0, 0, c(0x7DD3FC, 1.0));
+                    self.draw_text("Segoe UI Variable Text", &format!("{mic_lbl}    ·    {cam_lbl}"), D2D_RECT_F { left: cx + 18.0, top: y + 40.0, right: cx + cw - 200.0, bottom: y + 62.0 }, 12.0, 1, 0, c(0xE5E5EA, 1.0));
+                    self.draw_text("Segoe UI Variable Text", &wifi_lbl, D2D_RECT_F { left: cx + 18.0, top: y + 66.0, right: cx + cw - 200.0, bottom: y + 90.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
 
                     let tm_btn = D2D_RECT_F { left: cx + cw - 190.0, top: y + 48.0, right: cx + cw - 18.0, bottom: y + 84.0 };
                     let h_tm = st.hovered_idx == Some(st.hits.len());
@@ -1326,17 +1398,6 @@ impl ControlUi {
                     y = crate::workspace_ui::draw_notifications_tab(self, st, cx, y, cw);
                     y = crate::workspace_ui::draw_tools_tab(self, st, cx, y, cw);
                 }
-                NavTab::Dock => {
-                    let dc = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 152.0 };
-                    self.draw_card(dc, "Dock Bar Mode & Window Avoiding");
-                    self.draw_chip_group(&mut st.hits, cx + 18.0, y + 42.0, cw - 36.0, "Dock Telemetry Strip", &[
-                        ("Compact Pill", !s.dock_module_style, Action::SetDockModuleStyle(false)),
-                        ("Two-Tier Module Deck", s.dock_module_style, Action::SetDockModuleStyle(true)),
-                    ]);
-                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 102.0, cw - 36.0, "Stop Windows Above Dock", "Prevent windows from overlapping the floating dock area", s.dock_stop_windows_above, "dock_stop_windows_above");
-                    y += 168.0;
-                    y = crate::workspace_ui::draw_dock_tab(self, st, cx, y, cw);
-                }
                 NavTab::Profiles => {
                     y = crate::studio_ui::draw_profiles_and_suite_overview(self, st, cx, y, cw);
                     y = crate::workspace_ui::draw_window_layouts_card(self, st, cx, y, cw);
@@ -1353,8 +1414,8 @@ impl ControlUi {
                     let name_rc = D2D_RECT_F { left: cx + 18.0, top: y + 62.0, right: cx + cw - 208.0, bottom: y + 96.0 };
                     st.hits.push(HitBox { rect: name_rc, action: Action::FocusNameInput });
                     if let (Ok(bg), Ok(bd)) = (
-                        self.rt.CreateSolidColorBrush(&c(0x070B13, 1.0), None),
-                        self.rt.CreateSolidColorBrush(&c(if st.editing == EditingField::Name { 0x22D3EE } else { 0x334155 }, 0.9), None),
+                        self.rt.CreateSolidColorBrush(&c(0x18181C, 1.0), None),
+                        self.rt.CreateSolidColorBrush(&c(if st.editing == EditingField::Name { 0x0A84FF } else { 0x3A3A3F }, 0.9), None),
                     ) {
                         let rr = D2D1_ROUNDED_RECT { rect: name_rc, radiusX: 8.0, radiusY: 8.0 };
                         self.rt.FillRoundedRectangle(&rr, &bg);
@@ -1415,8 +1476,8 @@ impl ControlUi {
                         let active = s.avatar_id.eq_ignore_ascii_case("custom");
                         st.hits.push(HitBox { rect: rc, action: Action::SelectCustomAvatar });
                         if let (Ok(bg), Ok(bd)) = (
-                            self.rt.CreateSolidColorBrush(&c(if active { 0x1D63FF } else { 0x070B13 }, if active { 0.24 } else { 1.0 }), None),
-                            self.rt.CreateSolidColorBrush(&c(if active { 0x22D3EE } else { 0x334155 }, 0.8), None),
+                            self.rt.CreateSolidColorBrush(&c(if active { 0x0A84FF } else { 0x18181C }, if active { 0.24 } else { 1.0 }), None),
+                            self.rt.CreateSolidColorBrush(&c(if active { 0x0A84FF } else { 0x3A3A3F }, 0.8), None),
                         ) {
                             let rr = D2D1_ROUNDED_RECT { rect: rc, radiusX: 10.0, radiusY: 10.0 };
                             self.rt.FillRoundedRectangle(&rr, &bg);
@@ -1440,8 +1501,8 @@ impl ControlUi {
                         let active = s.avatar_id.eq_ignore_ascii_case(av.id);
                         st.hits.push(HitBox { rect: rc, action: Action::SelectAvatar(av_idx) });
                         if let (Ok(bg), Ok(bd)) = (
-                            self.rt.CreateSolidColorBrush(&c(if active { 0x1D63FF } else { 0x070B13 }, if active { 0.24 } else { 1.0 }), None),
-                            self.rt.CreateSolidColorBrush(&c(if active { 0x22D3EE } else { 0x334155 }, 0.8), None),
+                            self.rt.CreateSolidColorBrush(&c(if active { 0x0A84FF } else { 0x18181C }, if active { 0.24 } else { 1.0 }), None),
+                            self.rt.CreateSolidColorBrush(&c(if active { 0x0A84FF } else { 0x3A3A3F }, 0.8), None),
                         ) {
                             let rr = D2D1_ROUNDED_RECT { rect: rc, radiusX: 10.0, radiusY: 10.0 };
                             self.rt.FillRoundedRectangle(&rr, &bg);
@@ -1554,7 +1615,7 @@ impl ControlUi {
                         11.2,
                         0,
                         0,
-                        c(0x94A3B8, 1.0),
+                        c(0x98989D, 1.0),
                     );
                     y += 148.0;
 
@@ -1574,8 +1635,8 @@ impl ControlUi {
                         let active = s.theme_preset.eq_ignore_ascii_case(p.id);
                         st.hits.push(HitBox { rect: trc, action: Action::SelectTheme(idx) });
                         if let (Ok(bg), Ok(bd)) = (
-                            self.rt.CreateSolidColorBrush(&c(0x080C15, 1.0), None),
-                            self.rt.CreateSolidColorBrush(&c(if active { 0x38BDF8 } else { 0x334155 }, if active { 1.0 } else { 0.45 }), None),
+                            self.rt.CreateSolidColorBrush(&c(0x18181D, 1.0), None),
+                            self.rt.CreateSolidColorBrush(&c(if active { 0xF5F5F7 } else { 0x3A3A3F }, if active { 1.0 } else { 0.45 }), None),
                         ) {
                             let rr = D2D1_ROUNDED_RECT { rect: trc, radiusX: 10.0, radiusY: 10.0 };
                             self.rt.FillRoundedRectangle(&rr, &bg);
@@ -1628,43 +1689,6 @@ impl ControlUi {
                     y += 522.0;
                     y = crate::studio_ui::draw_wallpaper_gallery_card(self, st, cx, y, cw);
                 }
-                NavTab::Motion => {
-                    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 240.0 };
-                    self.draw_card(c1, "Spring Physics & Refresh Pacing");
-                    self.draw_chip_group(&mut st.hits, cx + 18.0, y + 44.0, cw - 36.0, "Animation Style", &[
-                        ("Smooth", s.animation_style == AnimationStyle::Smooth, Action::SetAnimStyle(AnimationStyle::Smooth)),
-                        ("Default", s.animation_style == AnimationStyle::Default, Action::SetAnimStyle(AnimationStyle::Default)),
-                        ("Bouncy", s.animation_style == AnimationStyle::Bouncy, Action::SetAnimStyle(AnimationStyle::Bouncy)),
-                        ("Snappy", s.animation_style == AnimationStyle::Snappy, Action::SetAnimStyle(AnimationStyle::Snappy)),
-                    ]);
-                    self.draw_slider(&mut st.hits, cx + 18.0, y + 114.0, cw - 36.0, "Animation Speed", &format!("{:.2}x", s.animation_speed), s.animation_speed, 0.5, 2.0, "animation_speed");
-                    self.draw_chip_group(&mut st.hits, cx + 18.0, y + 168.0, cw - 36.0, "Target Frame Rate", &[
-                        ("Auto", s.target_fps == 0, Action::SetFps(0)),
-                        ("60 FPS", s.target_fps == 60, Action::SetFps(60)),
-                        ("120 FPS", s.target_fps == 120, Action::SetFps(120)),
-                        ("144 FPS", s.target_fps == 144, Action::SetFps(144)),
-                    ]);
-                    y += 256.0;
-
-                    let c2 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 318.0 };
-                    self.draw_card(c2, "Media Scrubber, Synced Lyrics & Audio Spectrum");
-                    self.draw_chip_group(&mut st.hits, cx + 18.0, y + 44.0, cw - 36.0, "Progress Scrubber Style", &[
-                        ("Slim", s.progress_style == ProgressStyle::Slim, Action::SetProgressStyle(ProgressStyle::Slim)),
-                        ("Wavy", s.progress_style == ProgressStyle::Wavy, Action::SetProgressStyle(ProgressStyle::Wavy)),
-                        ("Squiggle", s.progress_style == ProgressStyle::Squiggle, Action::SetProgressStyle(ProgressStyle::Squiggle)),
-                        ("Bold Bar", s.progress_style == ProgressStyle::Bar, Action::SetProgressStyle(ProgressStyle::Bar)),
-                    ]);
-                    self.draw_chip_group(&mut st.hits, cx + 18.0, y + 108.0, cw - 36.0, "WASAPI Spectrum Style", &[
-                        ("Bars", s.spectrum_style == SpectrumStyle::Bars, Action::SetSpectrumStyle(SpectrumStyle::Bars)),
-                        ("Orb", s.spectrum_style == SpectrumStyle::Orb, Action::SetSpectrumStyle(SpectrumStyle::Orb)),
-                        ("Plasma", s.spectrum_style == SpectrumStyle::Plasma, Action::SetSpectrumStyle(SpectrumStyle::Plasma)),
-                        ("LED", s.spectrum_style == SpectrumStyle::Led, Action::SetSpectrumStyle(SpectrumStyle::Led)),
-                    ]);
-                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 174.0, cw - 36.0, "Clock in Collapsed Media Pill", "Show time alongside active media title", s.media_pill_clock, "media_pill_clock");
-                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 218.0, cw - 36.0, "Live Synced Lyrics (LRC)", "Fetch and highlight time-synced lyrics on the media card", s.synced_lyrics_enabled, "synced_lyrics_enabled");
-                    self.draw_toggle(&mut st.hits, cx + 18.0, y + 262.0, cw - 36.0, "Inline Media Volume Slider", "Adjust system audio level directly inside the expanded media card", s.inline_media_volume, "inline_media_volume");
-                    y += 334.0;
-                }
                 NavTab::Modules => {
                     let s = st.settings.clone();
                     let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 840.0 };
@@ -1714,7 +1738,7 @@ impl ControlUi {
                         st.hits.push(HitBox { rect: rc, action: Action::RunStudioTool(cmd) });
                         self.draw_btn(rc, lbl, false, hov);
                     }
-                    self.draw_text("Segoe UI Variable Text", "Also active: Tile Half (Ctrl+Alt+Left/Right), Fill (Ctrl+Alt+Enter), Mission Control (Ctrl+Alt+Up), Shot (Ctrl+Shift+3/4/5)", D2D_RECT_F { left: cx + 18.0, top: y + 132.0, right: cx + cw - 18.0, bottom: y + 174.0 }, 11.2, 0, 0, c(0x94A3B8, 1.0));
+                    self.draw_text("Segoe UI Variable Text", "Also active: Tile Half (Ctrl+Alt+Left/Right), Fill (Ctrl+Alt+Enter), Mission Control (Ctrl+Alt+Up), Shot (Ctrl+Shift+3/4/5)", D2D_RECT_F { left: cx + 18.0, top: y + 132.0, right: cx + cw - 18.0, bottom: y + 174.0 }, 11.2, 0, 0, c(0x98989D, 1.0));
                     y += 200.0;
 
                     let mod_count = s.module_order.len();
@@ -1765,7 +1789,7 @@ impl ControlUi {
                         ("Win + Alt", s.hide_show_modifiers == "win_alt", Action::SetHotkeyMod("win_alt")),
                     ]);
                     let (clip_n, shelf_n, note_n) = st.saved_counts;
-                    self.draw_text("Segoe UI Variable Text", &format!("Saved Data: {} clipboard items, {} parked files, {} notes", clip_n, shelf_n, note_n), D2D_RECT_F { left: cx + 18.0, top: y + 324.0, right: cx + cw - 150.0, bottom: y + 358.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+                    self.draw_text("Segoe UI Variable Text", &format!("Saved Data: {} clipboard items, {} parked files, {} notes", clip_n, shelf_n, note_n), D2D_RECT_F { left: cx + 18.0, top: y + 324.0, right: cx + cw - 150.0, bottom: y + 358.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
                     let clr_rc = D2D_RECT_F { left: cx + cw - 140.0, top: y + 324.0, right: cx + cw - 18.0, bottom: y + 358.0 };
                     let h_clr = st.hovered_idx == Some(st.hits.len());
                     st.hits.push(HitBox { rect: clr_rc, action: Action::ClearSavedItems });
@@ -1786,9 +1810,9 @@ impl ControlUi {
                             None,
                         );
                     }
-                    self.draw_text("Bahnschrift", &format!("LUMORA ISLAND  v{}", PRODUCT_VERSION), D2D_RECT_F { left: cx, top: y + 112.0, right: cx + cw, bottom: y + 138.0 }, 17.0, 2, 1, c(0xF1F5F9, 1.0));
-                    self.draw_text("Segoe UI Variable Text", PRODUCT_TAGLINE, D2D_RECT_F { left: cx, top: y + 142.0, right: cx + cw, bottom: y + 166.0 }, 12.5, 2, 1, c(0x22D3EE, 0.96));
-                    self.draw_text("Segoe UI Variable Text", &format!("{} ({})  ·  Release CLI: .\\release current", STUDIO_NAME, STUDIO_TAGLINE), D2D_RECT_F { left: cx, top: y + 170.0, right: cx + cw, bottom: y + 196.0 }, 11.2, 0, 1, c(0x94A3B8, 1.0));
+                    self.draw_text("Segoe UI Variable Display", &format!("LUMORA ISLAND  v{}", PRODUCT_VERSION), D2D_RECT_F { left: cx, top: y + 112.0, right: cx + cw, bottom: y + 138.0 }, 17.5, 2, 1, c(0xF5F5F7, 1.0));
+                    self.draw_text("Segoe UI Variable Text", PRODUCT_TAGLINE, D2D_RECT_F { left: cx, top: y + 142.0, right: cx + cw, bottom: y + 166.0 }, 12.5, 2, 1, c(0xAEAEB2, 0.96));
+                    self.draw_text("Segoe UI Variable Text", &format!("{} ({})  ·  Release CLI: .\\release current", STUDIO_NAME, STUDIO_TAGLINE), D2D_RECT_F { left: cx, top: y + 170.0, right: cx + cw, bottom: y + 196.0 }, 11.2, 0, 1, c(0x98989D, 1.0));
                     y += 232.0;
 
                     let act_card = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 162.0 };
@@ -1819,7 +1843,7 @@ impl ControlUi {
                     } else {
                         st.update_status.clone()
                     };
-                    self.draw_text("Segoe UI Variable Text", &upd_msg, D2D_RECT_F { left: cx + 18.0, top: y + 98.0, right: cx + cw - 18.0, bottom: y + 124.0 }, 12.5, 1, 0, c(0x7DD3FC, 1.0));
+                    self.draw_text("Segoe UI Variable Text", &upd_msg, D2D_RECT_F { left: cx + 18.0, top: y + 98.0, right: cx + cw - 18.0, bottom: y + 124.0 }, 12.5, 1, 0, c(0xAEAEB2, 1.0));
                     self.draw_text("Segoe UI Variable Text", "Copyright 2026 CODE & CHAOS. All rights reserved.", D2D_RECT_F { left: cx + 18.0, top: y + 128.0, right: cx + cw - 18.0, bottom: y + 148.0 }, 11.0, 0, 0, c(0x64748B, 1.0));
                     y += 178.0;
                 }
@@ -1918,8 +1942,6 @@ fn apply_slider(st: &mut ControlState, key: &str, min: f32, max: f32, x_dip: f32
         "pill_opacity" => st.settings.pill_opacity = (val * 50.0).round() / 50.0,
         "accent_bloom" => st.settings.accent_bloom = (val * 10.0).round() / 10.0,
         "animation_speed" => st.settings.animation_speed = (val * 20.0).round() / 20.0,
-        "dock_size" => st.settings.dock_size = val.round(),
-        "dock_magnification" => st.settings.dock_magnification = (val * 20.0).round() / 20.0,
         "glass_refraction" => st.settings.glass_refraction = (val * 20.0).round() / 20.0,
         _ => {}
     }
@@ -1949,7 +1971,6 @@ fn apply_action(
                 st.editing = EditingField::None;
                 st.tab = match mode {
                     SurfaceMode::Notch => NavTab::Overview,
-                    SurfaceMode::Dock => NavTab::Dock,
                     SurfaceMode::Themes => NavTab::Themes,
                 };
                 if mode != SurfaceMode::Themes {
@@ -2034,24 +2055,6 @@ fn apply_action(
                 "quick_controls_enabled" => st.settings.quick_controls_enabled = !st.settings.quick_controls_enabled,
                 "calendar_enabled" => st.settings.calendar_enabled = !st.settings.calendar_enabled,
                 "launcher_show_recents" => st.settings.launcher_show_recents = !st.settings.launcher_show_recents,
-                "dock_enabled" => {
-                    st.settings.dock_enabled = !st.settings.dock_enabled;
-                    if !st.settings.dock_enabled {
-                        st.settings.dock_replace_taskbar = false;
-                        lumora_overlay::restore_windows_taskbar();
-                    }
-                }
-                "dock_replace_taskbar" => {
-                    st.settings.dock_replace_taskbar = !st.settings.dock_replace_taskbar;
-                    if st.settings.dock_replace_taskbar {
-                        st.settings.dock_enabled = true;
-                    } else {
-                        lumora_overlay::restore_windows_taskbar();
-                    }
-                }
-                "dock_auto_hide" => st.settings.dock_auto_hide = !st.settings.dock_auto_hide,
-                "dock_show_widgets" => st.settings.dock_show_widgets = !st.settings.dock_show_widgets,
-                "dock_only_apps_pill" => st.settings.dock_only_apps_pill = !st.settings.dock_only_apps_pill,
                 "auto_sunset_theme" => st.settings.auto_sunset_theme = !st.settings.auto_sunset_theme,
                 "prayer_enabled" => st.settings.prayer_enabled = !st.settings.prayer_enabled,
                 "spotlight_enabled" => st.settings.spotlight_enabled = !st.settings.spotlight_enabled,
@@ -2068,7 +2071,6 @@ fn apply_action(
                 "notch_light_mode" => st.settings.notch_light_mode = !st.settings.notch_light_mode,
                 "notch_open_last_page" => st.settings.notch_open_last_page = !st.settings.notch_open_last_page,
                 "accent_from_wallpaper" => st.settings.accent_from_wallpaper = !st.settings.accent_from_wallpaper,
-                "dock_stop_windows_above" => st.settings.dock_stop_windows_above = !st.settings.dock_stop_windows_above,
                 _ => {}
             }
             save = true;
@@ -2163,8 +2165,7 @@ fn apply_action(
             if let Some(prof) = widgets::DESKTOP_PROFILES.get(idx) {
                 st.settings.active_profile = prof.id.to_string();
                 st.settings.apply_theme_preset(prof.material_id);
-                st.settings.dock_left_widgets = prof.dock_left_widgets.iter().map(|s| s.to_string()).collect();
-                st.settings.dock_right_widgets = prof.dock_right_widgets.iter().map(|s| s.to_string()).collect();
+                st.settings.notch_bento_widgets = prof.bento_widgets.iter().map(|s| s.to_string()).collect();
                 save = true;
             }
         }
@@ -2202,26 +2203,18 @@ fn apply_action(
             st.widget_cat_filter = val;
             st.scroll_y = 0.0;
         }
-        Action::ToggleDockWidget(idx) => {
+        Action::ToggleNotchWidget(idx) => {
             if let Some(w) = widgets::WIDGET_CATALOG.get(idx) {
-                if let Some(pos) = st.settings.dock_left_widgets.iter().position(|x| x == w.id) {
-                    st.settings.dock_left_widgets.remove(pos);
-                } else if let Some(pos) = st.settings.dock_right_widgets.iter().position(|x| x == w.id) {
-                    st.settings.dock_right_widgets.remove(pos);
-                } else if matches!(w.default_slot, widgets::WidgetSlot::DockLeft) && st.settings.dock_left_widgets.len() < 3 {
-                    st.settings.dock_left_widgets.push(w.id.to_string());
+                if let Some(pos) = st.settings.notch_bento_widgets.iter().position(|x| x == w.id) {
+                    st.settings.notch_bento_widgets.remove(pos);
                 } else {
-                    if st.settings.dock_right_widgets.len() >= 3 {
-                        st.settings.dock_right_widgets.remove(0);
+                    if st.settings.notch_bento_widgets.len() >= 10 {
+                        st.settings.notch_bento_widgets.remove(0);
                     }
-                    st.settings.dock_right_widgets.push(w.id.to_string());
+                    st.settings.notch_bento_widgets.push(w.id.to_string());
                 }
                 save = true;
             }
-        }
-        Action::SetDockEdge(edge) => {
-            st.settings.dock_edge = edge;
-            save = true;
         }
         Action::SaveWindowLayoutNow => {
             lumora_overlay::desktop_tools::capture_current_window_layout("Workspace");
@@ -2412,36 +2405,6 @@ fn apply_action(
                     }
                 });
             }
-        }
-        Action::RestoreWindowsTaskbar => {
-            st.settings.dock_replace_taskbar = false;
-            lumora_overlay::restore_windows_taskbar();
-            save = true;
-        }
-        Action::AddDockApp => {
-            if let Some(src) = identity_ui::pick_any_file() {
-                let name = src
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("App")
-                    .to_string();
-                let target = src.to_string_lossy().to_string();
-                let id = name.to_ascii_lowercase().replace(' ', "-");
-                if !st.settings.dock_pinned_apps.iter().any(|a| a.target.eq_ignore_ascii_case(&target)) {
-                    st.settings.dock_pinned_apps.push(DockPinnedApp { id, name, target });
-                    save = true;
-                }
-            }
-        }
-        Action::RemoveDockApp(idx) => {
-            if idx < st.settings.dock_pinned_apps.len() {
-                st.settings.dock_pinned_apps.remove(idx);
-                save = true;
-            }
-        }
-        Action::ResetDockApps => {
-            st.settings.dock_pinned_apps = Settings::default().dock_pinned_apps;
-            save = true;
         }
         Action::ToggleClearPinned => {
             st.clear_include_pinned = !st.clear_include_pinned;
@@ -2694,10 +2657,6 @@ fn apply_action(
             st.settings.accent_from_wallpaper = true;
             st.settings.custom_accent_hex = acc.to_string();
             st.settings.accent_mode = AccentMode::Custom;
-            save = true;
-        }
-        Action::SetDockModuleStyle(two_tier) => {
-            st.settings.dock_module_style = two_tier;
             save = true;
         }
         Action::SetWaterGoal(ml) => {
@@ -3059,6 +3018,8 @@ fn main() {
 
         let dark: i32 = 1;
         let round: u32 = 2;
+        let backdrop_acrylic: u32 = 3; // DWMSBT_TRANSIENTWINDOW
+        extend_dwm_glass_frame(hwnd);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -3069,6 +3030,12 @@ fn main() {
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             (&round as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(38),
+            (&backdrop_acrylic as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         );
         if let Ok(hicon) =

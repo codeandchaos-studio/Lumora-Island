@@ -173,12 +173,19 @@ pub unsafe fn draw_expanded_v2(
     draw_btn(r, prev_rc, "<", HitAction::PrevPage, false, fg, accent, settings, opacity * 0.92);
     draw_btn(r, next_rc, ">", HitAction::NextPage, false, fg, accent, settings, opacity * 0.92);
 
+    let body_clip = D2D_RECT_F {
+        left: rect.left + 30.0,
+        top: rect.top + 36.0,
+        right: rect.right - 30.0,
+        bottom: rect.bottom - 20.0,
+    };
     let body = D2D_RECT_F {
-        left: rect.left + 32.0,
+        left: rect.left + 32.0 + state.tab_slide_offset,
         top: rect.top + 38.0,
-        right: rect.right - 32.0,
+        right: rect.right - 32.0 + state.tab_slide_offset,
         bottom: rect.bottom - 22.0,
     };
+    r.render_target.PushAxisAlignedClip(&body_clip, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     if state.show_overview_alerts {
         draw_notification_inbox(r, body, state, user_data, fg, sec, accent, settings, opacity);
@@ -207,6 +214,7 @@ pub unsafe fn draw_expanded_v2(
             _ => crate::notch_pages::draw_home_page(r, body, state, user_data, fg, sec, accent, settings, opacity),
         }
     }
+    r.render_target.PopAxisAlignedClip();
 
     // Bottom Pill-Dot Pagination Indicator (clickable!)
     let total_dots = tabs.len();
@@ -253,7 +261,7 @@ unsafe fn draw_tasks_view(
     ) {
         r.draw_text(&format!("{done}/{total} Tasks done"), D2D_RECT_F { left: body.left, top: body.top, right: body.left + 160.0, bottom: body.top + 24.0 }, &hf, &fgb);
         if total == 0 {
-            r.draw_text("No tasks yet. Add tasks in Control Center -> Lumora Notch -> Focus & Shelf.", D2D_RECT_F { left: body.left, top: body.top + 38.0, right: body.right, bottom: body.top + 70.0 }, &sf, &secb);
+            r.draw_text("No tasks yet. Add tasks in Control Center -> Notch Studio -> Focus, Water & Shelf.", D2D_RECT_F { left: body.left, top: body.top + 38.0, right: body.right, bottom: body.top + 70.0 }, &sf, &secb);
         } else {
             let skip = state.focus_scroll.min(total.saturating_sub(1));
             for (i, n) in user_data.notes.iter().skip(skip).take(4).enumerate() {
@@ -783,7 +791,7 @@ unsafe fn draw_shelf(
             r.brush(sec, opacity),
         ) {
             r.draw_text(
-                "Drag files to top edge or add files in Control Center -> Workspace",
+                "Drag files to top edge or add files in Notch Studio -> Focus, Water & Shelf",
                 D2D_RECT_F { left: body.left, top: body.top + 36.0, right: body.right, bottom: body.bottom },
                 &fmt,
                 &secb,
@@ -1154,7 +1162,7 @@ unsafe fn draw_focus(
         );
 
         if user_data.notes.is_empty() {
-            r.draw_text("Add tasks in Control Center -> Workspace", D2D_RECT_F { left: rx, top: body.top + 32.0, right: body.right, bottom: body.top + 54.0 }, &nf, &secb);
+            r.draw_text("Add tasks in Notch Studio -> Focus, Water & Shelf", D2D_RECT_F { left: rx, top: body.top + 32.0, right: body.right, bottom: body.top + 54.0 }, &nf, &secb);
         } else {
             let skip = state.focus_scroll.min(user_data.notes.len().saturating_sub(1));
             for (i, note) in user_data.notes.iter().skip(skip).take(5).enumerate() {

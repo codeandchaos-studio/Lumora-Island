@@ -149,12 +149,12 @@ pub unsafe fn draw_widgets_tab(
     }
     ui.draw_text(
         "Segoe UI Variable Text",
-        "Click any widget card to pin/unpin it to the Glass Dock (Right Slot) or configure its API key below.",
+        "Click any widget card to toggle it in the Notch Live Widgets deck or configure its API key below.",
         D2D_RECT_F { left: cx + 18.0, top: y + 114.0, right: cx + cw - 18.0, bottom: y + 138.0 },
         11.2,
         0,
         0,
-        c(0x94A3B8, 1.0),
+        c(0x98989D, 1.0),
     );
     y += 164.0;
 
@@ -185,9 +185,8 @@ pub unsafe fn draw_widgets_tab(
         let ty = y + 44.0 + (r as f32) * row_h;
         let rc = D2D_RECT_F { left: x, top: ty, right: x + card_w, bottom: ty + 86.0 };
         let w = &WIDGET_CATALOG[w_idx];
-        let pinned = st.settings.dock_left_widgets.iter().any(|x| x == w.id)
-            || st.settings.dock_right_widgets.iter().any(|x| x == w.id);
-        st.hits.push(HitBox { rect: rc, action: Action::ToggleDockWidget(w_idx) });
+        let pinned = st.settings.notch_bento_widgets.iter().any(|x| x == w.id);
+        st.hits.push(HitBox { rect: rc, action: Action::ToggleNotchWidget(w_idx) });
         if let (Ok(bg), Ok(bd)) = (
             ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, if pinned { 0.13 } else { 0.05 }), None),
             ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, if pinned { 0.48 } else { 0.12 }), None),
@@ -202,7 +201,7 @@ pub unsafe fn draw_widgets_tab(
         let status = if pinned { "" } else { w.category.label() };
         ui.draw_text("Segoe UI Variable Text", w.name, D2D_RECT_F { left: x + 12.0, top: ty + 6.0, right: x + card_w - 78.0, bottom: ty + 34.0 }, 10.8, 2, 0, c(0xF8FAFC, 1.0));
         if !status.is_empty() {
-            ui.draw_text("Consolas", status, D2D_RECT_F { left: x + card_w - 78.0, top: ty + 7.0, right: x + card_w - 10.0, bottom: ty + 28.0 }, 9.0, 1, 2, c(0x94A3B8, 0.85));
+            ui.draw_text("Consolas", status, D2D_RECT_F { left: x + card_w - 78.0, top: ty + 7.0, right: x + card_w - 10.0, bottom: ty + 28.0 }, 9.0, 1, 2, c(0x98989D, 0.85));
         }
         ui.draw_text("Segoe UI Variable Text", w.summary, D2D_RECT_F { left: x + 12.0, top: ty + 35.0, right: x + card_w - 10.0, bottom: ty + 81.0 }, 10.0, 0, 0, c(0xCBD5E1, 0.86));
     }
@@ -271,7 +270,7 @@ pub unsafe fn draw_widgets_tab(
         11.2,
         0,
         0,
-        c(0x7DD3FC, 0.95),
+        c(0xAEAEB2, 0.95),
     );
 
     y + vc_h + 16.0
@@ -298,7 +297,7 @@ unsafe fn draw_check_badge(ui: &ControlUi, cx: f32, cy: f32) {
 unsafe fn draw_box(ui: &ControlUi, rect: D2D_RECT_F, active: bool, draft: &str, placeholder: &str) {
     if let (Ok(bg), Ok(bd)) = (
         ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, if active { 0.09 } else { 0.05 }), None),
-        ui.rt.CreateSolidColorBrush(&c(if active { 0x38BDF8 } else { 0xFFFFFF }, if active { 0.82 } else { 0.14 }), None),
+        ui.rt.CreateSolidColorBrush(&c(if active { 0xF5F5F7 } else { 0xFFFFFF }, if active { 0.82 } else { 0.14 }), None),
     ) {
         let rr = D2D1_ROUNDED_RECT { rect, radiusX: 10.0, radiusY: 10.0 };
         ui.rt.FillRoundedRectangle(&rr, &bg);
@@ -311,6 +310,6 @@ unsafe fn draw_box(ui: &ControlUi, rect: D2D_RECT_F, active: bool, draft: &str, 
     } else {
         draft.to_string()
     };
-    let col = if draft.is_empty() && !active { c(0x94A3B8, 0.85) } else { c(0xF8FAFC, 1.0) };
+    let col = if draft.is_empty() && !active { c(0x98989D, 0.85) } else { c(0xF8FAFC, 1.0) };
     ui.draw_text("Segoe UI Variable Text", &lbl, D2D_RECT_F { left: rect.left + 10.0, right: rect.right - 10.0, ..rect }, 11.5, 0, 0, col);
 }

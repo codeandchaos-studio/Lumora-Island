@@ -135,14 +135,6 @@ pub struct RecentLaunchItem {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct DockPinnedApp {
-    pub id: String,
-    pub name: String,
-    pub target: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct SavedWindowRect {
     pub title: String,
     pub exe: String,
@@ -161,14 +153,6 @@ pub struct WindowLayoutPreset {
     pub windows: Vec<SavedWindowRect>,
     pub launch_missing_apps: bool,
     pub saved_label: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DockGroup {
-    pub id: String,
-    pub name: String,
-    pub apps: Vec<DockPinnedApp>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -338,7 +322,6 @@ pub struct LumoraUserData {
     pub recent_launches: Vec<RecentLaunchItem>,
     pub notifications: Vec<NotificationHistoryItem>,
     pub window_layouts: Vec<WindowLayoutPreset>,
-    pub dock_groups: Vec<DockGroup>,
     pub pinned_sites: Vec<PinnedWebSite>,
     pub profile_triggers: Vec<ProfileTrigger>,
     pub screen_time: ScreenTimeStore,
@@ -364,7 +347,6 @@ impl Default for LumoraUserData {
             recent_launches: Vec::new(),
             notifications: Vec::new(),
             window_layouts: Vec::new(),
-            dock_groups: Vec::new(),
             pinned_sites: vec![
                 PinnedWebSite { id: 1, name: "YouTube".to_string(), url: "https://www.youtube.com".to_string() },
                 PinnedWebSite { id: 2, name: "YT Music".to_string(), url: "https://music.youtube.com".to_string() },

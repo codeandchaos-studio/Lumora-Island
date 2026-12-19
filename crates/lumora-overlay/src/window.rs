@@ -603,8 +603,10 @@ unsafe extern "system" fn overlay_wnd_proc(
                     let count = mods.len().max(1);
                     if delta < 0 {
                         ACTIVE_TAB.store((cur_tab + 1) % count, Ordering::Relaxed);
+                        PENDING_SLIDE_PX.store(56, Ordering::Relaxed);
                     } else if delta > 0 {
                         ACTIVE_TAB.store((cur_tab + count - 1) % count, Ordering::Relaxed);
+                        PENDING_SLIDE_PX.store(-56, Ordering::Relaxed);
                     }
                     crate::state::bump_overlay_dirty();
                     return LRESULT(0);
@@ -620,8 +622,10 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let count = mods.len().max(1);
                 if delta < 0 {
                     ACTIVE_TAB.store((cur_tab + 1) % count, Ordering::Relaxed);
+                    PENDING_SLIDE_PX.store(56, Ordering::Relaxed);
                 } else if delta > 0 {
                     ACTIVE_TAB.store((cur_tab + count - 1) % count, Ordering::Relaxed);
+                    PENDING_SLIDE_PX.store(-56, Ordering::Relaxed);
                 }
             } else {
                 *cur_scroll = ((*cur_scroll as isize + step).clamp(0, max_skip as isize)) as usize;
@@ -640,8 +644,10 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let count = mods.len().max(1);
                 if delta > 0 {
                     ACTIVE_TAB.store((cur_tab + 1) % count, Ordering::Relaxed);
+                    PENDING_SLIDE_PX.store(56, Ordering::Relaxed);
                 } else {
                     ACTIVE_TAB.store((cur_tab + count - 1) % count, Ordering::Relaxed);
+                    PENDING_SLIDE_PX.store(-56, Ordering::Relaxed);
                 }
                 crate::state::bump_overlay_dirty();
             }
@@ -735,7 +741,10 @@ unsafe extern "system" fn overlay_wnd_proc(
                             }
                         }
                         HitAction::SelectTab(tab) => {
-                            ACTIVE_TAB.store(tab, Ordering::Relaxed);
+                            let old = ACTIVE_TAB.swap(tab, Ordering::Relaxed);
+                            if tab != old {
+                                PENDING_SLIDE_PX.store(if tab > old { 48 } else { -48 }, Ordering::Relaxed);
+                            }
                             GLOBAL_STATE.lock().unwrap().show_overview_alerts = false;
                         }
                         HitAction::TimerPreset(secs) => {
@@ -973,6 +982,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                             let count = renderer_v2::enabled_modules(&s).len().max(1);
                             let cur = ACTIVE_TAB.load(Ordering::Relaxed);
                             ACTIVE_TAB.store((cur + count - 1) % count, Ordering::Relaxed);
+                            PENDING_SLIDE_PX.store(-56, Ordering::Relaxed);
                             GLOBAL_STATE.lock().unwrap().show_overview_alerts = false;
                         }
                         HitAction::NextPage => {
@@ -980,6 +990,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                             let count = renderer_v2::enabled_modules(&s).len().max(1);
                             let cur = ACTIVE_TAB.load(Ordering::Relaxed);
                             ACTIVE_TAB.store((cur + 1) % count, Ordering::Relaxed);
+                            PENDING_SLIDE_PX.store(56, Ordering::Relaxed);
                             GLOBAL_STATE.lock().unwrap().show_overview_alerts = false;
                         }
                         HitAction::ToggleHomeWorkMode => {
@@ -1110,7 +1121,6 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            crate::dock::restore_windows_taskbar();
             let _ = UnregisterHotKey(hwnd, HOTKEY_HIDE_SHOW_ID);
             let _ = UnregisterHotKey(hwnd, HOTKEY_COMMAND_BAR_ID);
             PostQuitMessage(0);
@@ -1121,6 +1131,7 @@ unsafe extern "system" fn overlay_wnd_proc(
 }
 
 static MENU_REQUESTED: AtomicBool = AtomicBool::new(false);
+static PENDING_SLIDE_PX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 fn post_message_trigger_menu() {
     MENU_REQUESTED.store(true, Ordering::Relaxed);
@@ -1274,7 +1285,6 @@ pub fn run_overlay_blocking() {
         // Register clipboard listener, COM drag-drop wake target, and native watcher threads
         shelf_drop::register_notch_drop_target(hwnd);
         watchers::start_all_watchers(hwnd);
-        crate::dock::spawn();
         updater_ui::spawn_background_update_check();
 
         // Spawn lightweight event listener thread for cross-process settings/data reload & visibility toggle
@@ -1286,6 +1296,7 @@ pub fn run_overlay_blocking() {
         let mut spring_w = SpringValue::new(238.0);
         let mut spring_h = SpringValue::new(34.0);
         let mut spring_opacity = SpringValue::new(1.0);
+        let mut spring_slide = SpringValue::new(0.0);
         let start_time = Instant::now();
         let mut last_tick = start_time;
         let mut last_render_at = start_time - Duration::from_secs(5);
@@ -1366,7 +1377,7 @@ pub fn run_overlay_blocking() {
                 }
             }
 
-            let state_snapshot = GLOBAL_STATE.lock().unwrap().clone();
+            let mut state_snapshot = GLOBAL_STATE.lock().unwrap().clone();
             let kind = choose_active_kind(&state_snapshot, &settings, now);
             let drag_woken = DRAG_WOKEN.load(Ordering::Relaxed);
             if drag_woken {
@@ -1420,6 +1431,16 @@ pub fn run_overlay_blocking() {
             spring_w.step(dt, stiffness, damping);
             spring_h.step(dt, stiffness, damping);
             spring_opacity.step(dt, stiffness * 1.1, damping * 1.1);
+            let slide_nudge = PENDING_SLIDE_PX.swap(0, Ordering::Relaxed);
+            if slide_nudge != 0 {
+                spring_slide.value = slide_nudge as f32;
+            }
+            spring_slide.step(dt, stiffness * 1.15, damping * 1.05);
+            if !spring_slide.is_settled() {
+                state_snapshot.tab_slide_offset = spring_slide.value;
+            } else {
+                state_snapshot.tab_slide_offset = 0.0;
+            }
 
             let pw = spring_w.value.max(80.0);
             let ph = spring_h.value.max(7.0);
@@ -1506,6 +1527,7 @@ pub fn run_overlay_blocking() {
             let animating_now = !spring_w.is_settled()
                 || !spring_h.is_settled()
                 || !spring_opacity.is_settled()
+                || !spring_slide.is_settled()
                 || (kind == IslandKind::Media && state_snapshot.media.is_playing)
                 || state_snapshot.stopwatch_running
                 || state_snapshot.timer.running
@@ -1568,9 +1590,9 @@ pub fn run_overlay_blocking() {
 
             let frame_ms = if animating_now {
                 if settings.target_fps > 0 {
-                    (1000 / settings.target_fps.clamp(24, 120)) as u64
+                    (1000 / settings.target_fps.clamp(24, 144)) as u64
                 } else {
-                    18
+                    8
                 }
             } else {
                 80

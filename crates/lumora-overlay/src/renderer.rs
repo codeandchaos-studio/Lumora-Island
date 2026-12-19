@@ -657,25 +657,7 @@ impl IslandRenderer {
                                 self.render_target.FillGeometry(&geo, &lg, None);
                             }
                         }
-                        self.paint_border_geo(&geo, settings, colors.border, accent, opacity);
-                        if let Ok(sheen_br) = self.brush(RgbaColor::new(1.0, 1.0, 1.0, (0.22 * settings.glass_refraction).min(0.40)), opacity) {
-                            self.render_target.DrawLine(
-                                D2D_POINT_2F { x: content.left + corner_r * 0.5, y: content.bottom - 1.0 },
-                                D2D_POINT_2F { x: content.right - corner_r * 0.5, y: content.bottom - 1.0 },
-                                &sheen_br,
-                                1.1,
-                                None,
-                            );
-                        }
-                        if let Ok(rim_left) = self.brush(crate::glass::wallpaper_refraction_accent(settings), (0.26 * settings.glass_refraction).min(0.45) * opacity) {
-                            self.render_target.DrawLine(
-                                D2D_POINT_2F { x: content.left + 1.0, y: content.top + 8.0 },
-                                D2D_POINT_2F { x: content.left + 1.0, y: content.bottom - corner_r },
-                                &rim_left,
-                                0.9,
-                                None,
-                            );
-                        }
+                        self.paint_border_geo(&geo, settings, colors.border, accent, opacity, content);
                         notch_geo = Some(geo);
                     }
                 } else if let Ok(bg_br) = self.brush(colors.bg, fill_alpha * opacity) {
@@ -843,22 +825,61 @@ impl IslandRenderer {
         border: RgbaColor,
         accent: RgbaColor,
         opacity: f32,
+        rect: D2D_RECT_F,
     ) {
         if settings.contour_border_mode == ContourBorderMode::Borderless {
             return;
         }
         let col = if settings.contour_border_mode == ContourBorderMode::Auto {
             RgbaColor::new(
-                accent.r * 0.28 + 0.72,
-                accent.g * 0.28 + 0.72,
-                accent.b * 0.28 + 0.72,
-                0.24,
+                accent.r * 0.25 + 0.75,
+                accent.g * 0.25 + 0.75,
+                accent.b * 0.25 + 0.75,
+                0.28,
             )
         } else {
             border
         };
+        let rim_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: D2D1_COLOR_F {
+                    r: (col.r * 0.65 + 0.35).min(1.0),
+                    g: (col.g * 0.65 + 0.35).min(1.0),
+                    b: (col.b * 0.65 + 0.35).min(1.0),
+                    a: (0.42 * settings.glass_refraction * opacity).clamp(0.15, 0.72),
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.48,
+                color: d2d_color(col, 0.68 * opacity),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: (0.28 * settings.glass_refraction * opacity).clamp(0.10, 0.55),
+                },
+            },
+        ];
+        if let Ok(coll) = self.render_target.CreateGradientStopCollection(
+            &rim_stops,
+            windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+            windows::Win32::Graphics::Direct2D::D2D1_EXTEND_MODE_CLAMP,
+        ) {
+            let lp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: rect.left, y: rect.top },
+                endPoint: D2D_POINT_2F { x: rect.right, y: rect.bottom },
+            };
+            if let Ok(lbr) = self.render_target.CreateLinearGradientBrush(&lp, None, &coll) {
+                self.render_target.DrawGeometry(geo, &lbr, 1.15, None);
+                return;
+            }
+        }
         if let Ok(br) = self.brush(col, opacity) {
-            self.render_target.DrawGeometry(geo, &br, 1.0, None);
+            self.render_target.DrawGeometry(geo, &br, 1.05, None);
         }
     }
 

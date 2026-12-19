@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::color::RgbaColor;
-use crate::data::DockPinnedApp;
 use crate::themes::{THEME_PALETTES, find_theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,20 +83,6 @@ pub enum BackdropMaterial {
     Blur,
     Acrylic,
     LiquidGlass,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DockEdge {
-    Bottom,
-    Left,
-    Right,
-}
-
-impl Default for DockEdge {
-    fn default() -> Self {
-        Self::Bottom
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,19 +233,7 @@ pub struct Settings {
     pub calendar_enabled: bool,
     pub calendar_ics_url: String,
     pub launcher_show_recents: bool,
-    pub dock_enabled: bool,
-    pub dock_replace_taskbar: bool,
-    pub dock_auto_hide: bool,
-    pub dock_magnification: f32,
-    pub dock_size: f32,
-    pub dock_edge: DockEdge,
-    pub dock_only_apps_pill: bool,
-    pub dock_show_widgets: bool,
-    pub dock_multi_monitor: bool,
-    pub dock_left_widgets: Vec<String>,
-    pub dock_right_widgets: Vec<String>,
     pub notch_bento_widgets: Vec<String>,
-    pub dock_pinned_apps: Vec<DockPinnedApp>,
     // Lumora Desktop Suite, Liquid Glass Craft, Profiles & Live Widgets
     pub active_profile: String,
     pub glass_refraction: f32,
@@ -300,8 +273,6 @@ pub struct Settings {
     pub notch_open_last_page: bool,
     pub last_notch_page: usize,
     pub notch_pages_enabled: Vec<String>,
-    pub dock_module_style: bool,
-    pub dock_stop_windows_above: bool,
     pub water_goal_ml: u32,
     pub water_reminder_mins: u32,
     pub ai_provider: String,
@@ -440,24 +411,6 @@ impl Default for Settings {
             calendar_enabled: true,
             calendar_ics_url: String::new(),
             launcher_show_recents: true,
-            dock_enabled: true,
-            dock_replace_taskbar: false,
-            dock_auto_hide: false,
-            dock_magnification: 1.35,
-            dock_size: 46.0,
-            dock_edge: DockEdge::Bottom,
-            dock_only_apps_pill: false,
-            dock_show_widgets: true,
-            dock_multi_monitor: false,
-            dock_left_widgets: vec![
-                "pomodoro".to_string(),
-                "now-playing".to_string(),
-            ],
-            dock_right_widgets: vec![
-                "weather".to_string(),
-                "cpu".to_string(),
-                "clock".to_string(),
-            ],
             notch_bento_widgets: vec![
                 "pomodoro".to_string(),
                 "todos".to_string(),
@@ -467,33 +420,6 @@ impl Default for Settings {
                 "cpu".to_string(),
                 "day-timeline".to_string(),
                 "keep-awake".to_string(),
-            ],
-            dock_pinned_apps: vec![
-                DockPinnedApp {
-                    id: "explorer".to_string(),
-                    name: "Files".to_string(),
-                    target: "explorer.exe".to_string(),
-                },
-                DockPinnedApp {
-                    id: "edge".to_string(),
-                    name: "Browser".to_string(),
-                    target: "msedge.exe".to_string(),
-                },
-                DockPinnedApp {
-                    id: "terminal".to_string(),
-                    name: "Terminal".to_string(),
-                    target: "wt.exe".to_string(),
-                },
-                DockPinnedApp {
-                    id: "settings".to_string(),
-                    name: "Settings".to_string(),
-                    target: "ms-settings:".to_string(),
-                },
-                DockPinnedApp {
-                    id: "taskmgr".to_string(),
-                    name: "Activity".to_string(),
-                    target: "taskmgr.exe".to_string(),
-                },
             ],
             active_profile: "build".to_string(),
             glass_refraction: 1.15,
@@ -537,8 +463,6 @@ impl Default for Settings {
             .into_iter()
             .map(String::from)
             .collect(),
-            dock_module_style: true,
-            dock_stop_windows_above: false,
             water_goal_ml: 2000,
             water_reminder_mins: 45,
             ai_provider: "Local Commands".to_string(),
@@ -551,8 +475,6 @@ impl Default for Settings {
 impl Settings {
     pub fn sanitized(mut self) -> Self {
         self.size_scale = self.size_scale.clamp(0.65, 2.0);
-        self.dock_magnification = self.dock_magnification.clamp(1.0, 1.8);
-        self.dock_size = self.dock_size.clamp(34.0, 68.0);
         self.offset_x = self.offset_x.clamp(-1200, 1200);
         self.offset_y = self.offset_y.clamp(-400, 800);
         self.offset_y_expanded = self.offset_y_expanded.clamp(-400, 800);

@@ -564,8 +564,7 @@ fn system_poll_loop() {
                     if matched && data.settings.active_profile != trig.profile_id {
                         if let Some(prof) = lumora_core::widgets::find_profile(&trig.profile_id) {
                             data.settings.active_profile = prof.id.to_string();
-                            data.settings.dock_left_widgets = prof.dock_left_widgets.iter().map(|s| s.to_string()).collect();
-                            data.settings.dock_right_widgets = prof.dock_right_widgets.iter().map(|s| s.to_string()).collect();
+                            data.settings.notch_bento_widgets = prof.bento_widgets.iter().map(|s| s.to_string()).collect();
                             changed_settings = true;
                         }
                         break;

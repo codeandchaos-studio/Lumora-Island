@@ -20,10 +20,10 @@ pub use avatars::{AVATARS, AvatarAsset, AvatarGroup, find_avatar};
 pub use brand::*;
 pub use color::RgbaColor;
 pub use data::{
-    CalendarEventItem, ClipboardItem, DockGroup, DockPinnedApp, FinanceEntry, FinanceStore,
-    LumoraUserData, NoteItem, NotificationHistoryItem, PinnedWebSite, ProfileTrigger, QuickNote,
-    RecentLaunchItem, ReminderItem, RuntimeTelemetry, SavedWindowRect, ScreenTimeStore,
-    ShelfItem, TriggerKind, TrayAppSnapshot, WaterLog, WindowLayoutPreset,
+    CalendarEventItem, ClipboardItem, FinanceEntry, FinanceStore, LumoraUserData, NoteItem,
+    NotificationHistoryItem, PinnedWebSite, ProfileTrigger, QuickNote, RecentLaunchItem,
+    ReminderItem, RuntimeTelemetry, SavedWindowRect, ScreenTimeStore, ShelfItem, TriggerKind,
+    TrayAppSnapshot, WaterLog, WindowLayoutPreset,
 };
 pub use live_data::LiveWidgetsSnapshot;
 pub use prayer::PrayerTimesSnapshot;

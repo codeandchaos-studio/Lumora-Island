@@ -6,8 +6,6 @@ mod backdrop;
 #[cfg(windows)]
 pub mod desktop_tools;
 #[cfg(windows)]
-pub mod dock;
-#[cfg(windows)]
 pub mod glass;
 #[cfg(windows)]
 pub mod hardware;
@@ -40,14 +38,6 @@ mod window;
 pub fn run_overlay_blocking() {
     window::run_overlay_blocking();
 }
-
-#[cfg(windows)]
-pub fn restore_windows_taskbar() {
-    dock::restore_windows_taskbar();
-}
-
-#[cfg(not(windows))]
-pub fn restore_windows_taskbar() {}
 
 #[cfg(not(windows))]
 pub fn run_overlay_blocking() {

@@ -47,10 +47,10 @@ impl SpringValue {
 pub fn spring_params(style: AnimationStyle, speed: f32) -> (f32, f32) {
     let sp = speed.clamp(0.4, 2.5);
     let (base_k, base_d) = match style {
-        AnimationStyle::Smooth => (210.0, 29.0),
-        AnimationStyle::Default => (290.0, 28.0),
-        AnimationStyle::Bouncy => (360.0, 21.0),
-        AnimationStyle::Snappy => (460.0, 36.0),
+        AnimationStyle::Smooth => (230.0, 26.5),
+        AnimationStyle::Default => (340.0, 27.0),
+        AnimationStyle::Bouncy => (420.0, 22.0),
+        AnimationStyle::Snappy => (520.0, 34.0),
     };
     (base_k * sp * sp, base_d * sp)
 }

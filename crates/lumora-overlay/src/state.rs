@@ -348,6 +348,7 @@ pub struct SharedState {
     pub finance_is_income: bool,
     pub finance_preset_idx: usize,
     pub transfer_send_mode: bool,
+    pub tab_slide_offset: f32,
     pub media_command_queue: Vec<MediaCommand>,
 }
 
@@ -408,6 +409,7 @@ impl Default for SharedState {
             finance_is_income: false,
             finance_preset_idx: 0,
             transfer_send_mode: false,
+            tab_slide_offset: 0.0,
             media_command_queue: Vec::new(),
         }
     }
