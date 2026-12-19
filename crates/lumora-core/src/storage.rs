@@ -4,13 +4,15 @@ use std::path::PathBuf;
 
 use crate::brand::{
     APP_DATA_DIR_NAME, AVATARS_DIR_NAME, DATA_BACKUP_FILE_NAME, DATA_FILE_NAME,
-    PORTABLE_MARKER_NAME, SETTINGS_FILE_NAME, SHELF_DIR_NAME, STARTUP_REG_VALUE,
+    PORTABLE_MARKER_NAME, SCREENTIME_DIR_NAME, SETTINGS_FILE_NAME, SHELF_DIR_NAME,
+    STARTUP_REG_VALUE,
 };
 use crate::data::{
     LumoraUserData, NotificationHistoryItem, QuickNote, RecentLaunchItem, ReminderItem,
-    RuntimeTelemetry,
+    RuntimeTelemetry, ScreenTimeStore, WindowLayoutPreset,
 };
 use crate::ipc;
+use crate::live_data::LiveWidgetsSnapshot;
 use crate::settings::Settings;
 
 pub fn exe_dir() -> Option<PathBuf> {
@@ -303,6 +305,61 @@ pub fn load_runtime_telemetry() -> RuntimeTelemetry {
         }
     }
     RuntimeTelemetry::default()
+}
+
+pub fn live_widgets_path() -> PathBuf {
+    settings_dir().join("live_widgets.json")
+}
+
+pub fn screentime_dir() -> PathBuf {
+    settings_dir().join(SCREENTIME_DIR_NAME)
+}
+
+pub fn save_live_widgets_snapshot(snap: &LiveWidgetsSnapshot) {
+    let p = live_widgets_path();
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(snap) {
+        let _ = fs::write(p, json);
+    }
+}
+
+pub fn load_live_widgets_snapshot() -> LiveWidgetsSnapshot {
+    let p = live_widgets_path();
+    if let Ok(raw) = fs::read_to_string(p) {
+        if let Ok(s) = serde_json::from_str::<LiveWidgetsSnapshot>(&raw) {
+            return s;
+        }
+    }
+    LiveWidgetsSnapshot::default()
+}
+
+pub fn archive_screentime_day(store: &ScreenTimeStore) {
+    if store.date_key.is_empty() {
+        return;
+    }
+    let dir = screentime_dir();
+    let _ = fs::create_dir_all(&dir);
+    if let Ok(json) = serde_json::to_string_pretty(store) {
+        let _ = fs::write(dir.join(format!("{}.json", store.date_key)), json);
+    }
+}
+
+pub fn save_window_layout_preset(preset: WindowLayoutPreset) -> Result<(), String> {
+    let mut d = load_user_data();
+    d.window_layouts.retain(|w| !w.name.eq_ignore_ascii_case(&preset.name));
+    d.window_layouts.insert(0, preset);
+    if d.window_layouts.len() > 16 {
+        d.window_layouts.truncate(16);
+    }
+    save_user_data(&d)
+}
+
+pub fn delete_window_layout_preset(id: u64) -> Result<(), String> {
+    let mut d = load_user_data();
+    d.window_layouts.retain(|w| w.id != id);
+    save_user_data(&d)
 }
 
 #[cfg(windows)]

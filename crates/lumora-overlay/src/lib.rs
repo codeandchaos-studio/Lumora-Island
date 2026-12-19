@@ -4,15 +4,23 @@ pub mod state;
 #[cfg(windows)]
 mod backdrop;
 #[cfg(windows)]
+pub mod desktop_tools;
+#[cfg(windows)]
 pub mod dock;
+#[cfg(windows)]
+pub mod glass;
 #[cfg(windows)]
 pub mod hardware;
 #[cfg(windows)]
 pub mod launcher;
 #[cfg(windows)]
+pub mod launchpad;
+#[cfg(windows)]
 pub mod lyrics;
 #[cfg(windows)]
 mod monitor;
+#[cfg(windows)]
+mod notch_pages;
 #[cfg(windows)]
 mod renderer;
 #[cfg(windows)]

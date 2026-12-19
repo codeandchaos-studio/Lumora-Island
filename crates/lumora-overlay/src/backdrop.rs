@@ -149,7 +149,7 @@ impl DwmBackdrop {
 
         let accent_state = match material {
             BackdropMaterial::Blur => ACCENT_ENABLE_BLURBEHIND,
-            BackdropMaterial::Acrylic => ACCENT_ENABLE_ACRYLICBLURBEHIND,
+            BackdropMaterial::Acrylic | BackdropMaterial::LiquidGlass => ACCENT_ENABLE_ACRYLICBLURBEHIND,
             BackdropMaterial::None => ACCENT_DISABLED,
         };
         let abgr = bg_color.to_abgr_u32(Some(tint_alpha.clamp(0.08, 0.92)));

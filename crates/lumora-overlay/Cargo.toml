@@ -15,6 +15,8 @@ windows = { version = "0.58", features = [
     "Foundation_Collections",
     "Foundation_Numerics",
     "Media_Control",
+    "Media_Ocr",
+    "Globalization",
     "Storage_Streams",
     "Graphics_Imaging",
     "UI_Notifications",

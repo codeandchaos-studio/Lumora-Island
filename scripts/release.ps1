@@ -92,17 +92,25 @@ try {
         )
         Set-Content -Path $cargoTomlPath -Value $updatedToml -NoNewline -Encoding UTF8
 
-        # Refresh Cargo.lock cleanly without downloading new crates
+        # Refresh Cargo.lock cleanly without PowerShell treating Cargo stderr progress lines as exceptions
         $prevPref = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        & cargo update --workspace --offline *>$null
+        $tcFlag = ""
+        $activeTc = (& rustup show active-toolchain 2>$null) -join " "
+        if ($activeTc -match "gnullvm" -and -not (Get-Command "x86_64-w64-mingw32-clang" -ErrorAction SilentlyContinue)) {
+            $installedTcs = (& rustup toolchain list 2>$null) -join "`n"
+            if ($installedTcs -match "stable-x86_64-pc-windows-gnu") {
+                $tcFlag = "+stable-x86_64-pc-windows-gnu "
+            }
+        }
+        & cmd.exe /c "cargo ${tcFlag}update --workspace --offline >nul 2>&1"
         $cargoCode = $LASTEXITCODE
         if ($cargoCode -ne 0) {
-            & cargo metadata --format-version 1 --offline *>$null
+            & cmd.exe /c "cargo ${tcFlag}metadata --format-version 1 --offline >nul 2>&1"
             $cargoCode = $LASTEXITCODE
         }
         if ($cargoCode -ne 0) {
-            & cargo metadata --format-version 1 *>$null
+            & cmd.exe /c "cargo ${tcFlag}metadata --format-version 1 >nul 2>&1"
             $cargoCode = $LASTEXITCODE
         }
         $ErrorActionPreference = $prevPref

@@ -2,22 +2,31 @@ pub mod avatars;
 pub mod brand;
 pub mod calendar;
 pub mod color;
+pub mod credentials;
 pub mod data;
 pub mod ipc;
+pub mod live_data;
+pub mod prayer;
+pub mod qr;
 pub mod reminders;
 pub mod settings;
 pub mod storage;
 pub mod themes;
 pub mod updater;
+pub mod wallpapers;
+pub mod widgets;
 
 pub use avatars::{AVATARS, AvatarAsset, AvatarGroup, find_avatar};
 pub use brand::*;
 pub use color::RgbaColor;
 pub use data::{
-    CalendarEventItem, ClipboardItem, DockPinnedApp, LumoraUserData, NoteItem,
-    NotificationHistoryItem, QuickNote, RecentLaunchItem, ReminderItem, RuntimeTelemetry,
-    ScreenTimeStore, ShelfItem, TrayAppSnapshot,
+    CalendarEventItem, ClipboardItem, DockGroup, DockPinnedApp, FinanceEntry, FinanceStore,
+    LumoraUserData, NoteItem, NotificationHistoryItem, PinnedWebSite, ProfileTrigger, QuickNote,
+    RecentLaunchItem, ReminderItem, RuntimeTelemetry, SavedWindowRect, ScreenTimeStore,
+    ShelfItem, TriggerKind, TrayAppSnapshot, WaterLog, WindowLayoutPreset,
 };
+pub use live_data::LiveWidgetsSnapshot;
+pub use prayer::PrayerTimesSnapshot;
 pub use settings::*;
 pub use themes::{ThemePalette, THEME_PALETTES, find_theme};
 
@@ -155,5 +164,33 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].summary, "Design Sync");
         assert_eq!(events[0].location, "Meet");
+    }
+
+    #[test]
+    fn qr_encoder_and_prayer_sun_arc_work() {
+        let mat = qr::encode_qr("https://lumora.app/share");
+        assert!(mat.size >= 21);
+        assert!(mat.get(0, 0));
+        assert!(mat.to_svg(true).contains("<svg"));
+
+        let pr = prayer::compute_prayer_times("London", 51.5074, -0.1278, 0.0, 1_700_050_000, 0);
+        assert_eq!(pr.city, "London");
+        assert!(pr.fajr.contains(':'));
+        assert!(pr.dhuhr.contains(':'));
+        assert!(!pr.next_countdown.is_empty());
+    }
+
+    #[test]
+    fn bundled_wallpapers_and_unified_widgets_exist() {
+        assert_eq!(wallpapers::WALLPAPERS.len(), 10);
+        for w in wallpapers::WALLPAPERS {
+            assert!(w.bytes.len() > 10_000);
+        }
+        assert!(widgets::WIDGET_CATALOG.len() >= 110);
+        assert_eq!(widgets::WidgetCategory::ALL.len(), 12);
+        assert_eq!(widgets::DESKTOP_PROFILES.len(), 6);
+        assert!(widgets::find_widget("pomodoro").is_some());
+        assert!(widgets::find_widget("companion-faces").is_some());
+        assert!(widgets::find_widget("microphone").is_some());
     }
 }

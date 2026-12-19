@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::time::Instant;
@@ -17,7 +19,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap,
     ID2D1DCRenderTarget, ID2D1Factory, ID2D1LinearGradientBrush, ID2D1PathGeometry,
     ID2D1RenderTarget, ID2D1SolidColorBrush,
@@ -84,6 +86,34 @@ pub enum HitAction {
     LaunchQuickTool(u8),
     ActivateTrayApp(usize),
     CloseCommandBar,
+    ToggleKeepAwake,
+    ToggleMicMute,
+    QuickLookShelf(usize),
+    BeamShelfQr(usize),
+    CloseBeamQr,
+    LaunchWebSite(usize),
+    SaveWindowLayoutNow,
+    RestoreWindowLayout(usize),
+    ShuffleWallpaper,
+    RunDesktopTool(u8),
+    ToggleWindowsTheme,
+    PrevPage,
+    NextPage,
+    ToggleHomeWorkMode,
+    ToggleRetroCassette,
+    ToggleNotchLightMode,
+    AddWaterMl(i32),
+    ResetWater,
+    SetFocusMode(u8),
+    SetFocusMinutes(u32),
+    StopwatchToggle,
+    StopwatchReset,
+    SetClipFilter(u8),
+    SetShelfViewClips(bool),
+    ToggleFinanceType,
+    LogFinancePreset(usize),
+    ToggleTransferMode,
+    OpenAskCommandBar,
 }
 
 #[inline]
@@ -105,10 +135,11 @@ pub struct IslandRenderer {
     dib_bitmap: HBITMAP,
     dib_width: i32,
     dib_height: i32,
-    cached_art_gen: u64,
-    cached_art_bitmap: Option<ID2D1Bitmap>,
+    pub(crate) cached_art_gen: u64,
+    pub(crate) cached_art_bitmap: Option<ID2D1Bitmap>,
     cached_avatar_key: String,
     pub(crate) cached_avatar_bitmap: Option<ID2D1Bitmap>,
+    fmt_cache: RefCell<HashMap<(u64, u32, bool, u32, bool), IDWriteTextFormat>>,
     pub hit_targets: Vec<HitTarget>,
     pub last_scrubber_rect: Option<D2D_RECT_F>,
 }
@@ -121,7 +152,7 @@ impl IslandRenderer {
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
 
             let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
@@ -148,6 +179,7 @@ impl IslandRenderer {
                 cached_art_bitmap: None,
                 cached_avatar_key: String::new(),
                 cached_avatar_bitmap: None,
+                fmt_cache: RefCell::new(HashMap::with_capacity(24)),
                 hit_targets: Vec::new(),
                 last_scrubber_rect: None,
             })
@@ -212,6 +244,11 @@ impl IslandRenderer {
         } else {
             font_family.trim()
         };
+        let fam_hash = family.bytes().fold(0xcbf29ce484222325u64, |a, b| (a ^ b as u64).wrapping_mul(0x100000001b3));
+        let key = (fam_hash, (size * 10.0).round() as u32, bold, align, wrap);
+        if let Some(cached) = self.fmt_cache.borrow().get(&key) {
+            return Ok(cached.clone());
+        }
         let wide_family: Vec<u16> = OsStr::new(family).encode_wide().chain(Some(0)).collect();
         let locale: Vec<u16> = OsStr::new("en-US").encode_wide().chain(Some(0)).collect();
         let weight = if bold {
@@ -245,6 +282,11 @@ impl IslandRenderer {
             } else {
                 DWRITE_WORD_WRAPPING_NO_WRAP
             });
+            let mut map = self.fmt_cache.borrow_mut();
+            if map.len() > 64 {
+                map.clear();
+            }
+            map.insert(key, fmt.clone());
             Ok(fmt)
         }
     }
@@ -462,9 +504,27 @@ impl IslandRenderer {
         self.sync_album_art(state);
         self.sync_avatar_bitmap(settings, user_data);
 
-        let colors = settings.resolved_colors();
+        let mut colors = settings.resolved_colors();
+        if settings.notch_light_mode {
+            colors.bg = RgbaColor::from_hex("#F4F6FC", colors.bg);
+            colors.fg = RgbaColor::from_hex("#0B0F17", colors.fg);
+            colors.secondary = RgbaColor::from_hex("#525B6E", colors.secondary);
+            colors.border = RgbaColor::from_hex("#D2DAE8", colors.border);
+        } else if settings.accent_from_wallpaper {
+            let (wbg, _) = lumora_core::wallpapers::extract_wallpaper_accent_hex(&settings.active_wallpaper_id);
+            colors.bg = RgbaColor::from_hex(wbg, colors.bg);
+        }
         let accent = match settings.accent_mode {
-            lumora_core::AccentMode::Auto => state.media.accent.unwrap_or(colors.accent),
+            lumora_core::AccentMode::Auto => {
+                if let Some(ma) = state.media.accent {
+                    ma
+                } else if settings.accent_from_wallpaper {
+                    let (_, wrim) = lumora_core::wallpapers::extract_wallpaper_accent_hex(&settings.active_wallpaper_id);
+                    RgbaColor::from_hex(wrim, colors.accent)
+                } else {
+                    colors.accent
+                }
+            }
             lumora_core::AccentMode::System => RgbaColor::from_hex("#1D63FF", colors.accent),
             lumora_core::AccentMode::Custom => colors.accent,
         };
@@ -598,12 +658,21 @@ impl IslandRenderer {
                             }
                         }
                         self.paint_border_geo(&geo, settings, colors.border, accent, opacity);
-                        if let Ok(sheen_br) = self.brush(RgbaColor::new(1.0, 1.0, 1.0, 0.14), opacity) {
+                        if let Ok(sheen_br) = self.brush(RgbaColor::new(1.0, 1.0, 1.0, (0.22 * settings.glass_refraction).min(0.40)), opacity) {
                             self.render_target.DrawLine(
-                                D2D_POINT_2F { x: content.left + corner_r * 0.6, y: content.bottom - 1.0 },
-                                D2D_POINT_2F { x: content.right - corner_r * 0.6, y: content.bottom - 1.0 },
+                                D2D_POINT_2F { x: content.left + corner_r * 0.5, y: content.bottom - 1.0 },
+                                D2D_POINT_2F { x: content.right - corner_r * 0.5, y: content.bottom - 1.0 },
                                 &sheen_br,
-                                0.85,
+                                1.1,
+                                None,
+                            );
+                        }
+                        if let Ok(rim_left) = self.brush(crate::glass::wallpaper_refraction_accent(settings), (0.26 * settings.glass_refraction).min(0.45) * opacity) {
+                            self.render_target.DrawLine(
+                                D2D_POINT_2F { x: content.left + 1.0, y: content.top + 8.0 },
+                                D2D_POINT_2F { x: content.left + 1.0, y: content.bottom - corner_r },
+                                &rim_left,
+                                0.9,
                                 None,
                             );
                         }
@@ -613,37 +682,27 @@ impl IslandRenderer {
                     self.render_target.FillRoundedRectangle(&pill_rr, &bg_br);
                 }
             } else {
-                if let Ok(bg_br) = self.brush(colors.bg, fill_alpha * opacity) {
-                    self.render_target.FillRoundedRectangle(&pill_rr, &bg_br);
-                }
-                if settings.material_depth && settings.accent_bloom > 0.01 {
-                    if let Some(lg) = self.create_accent_wash_brush(
-                        content,
-                        accent,
-                        0.14 * settings.accent_bloom * opacity,
-                    ) {
-                        self.render_target.FillRoundedRectangle(&pill_rr, &lg);
-                    }
-                }
-                if let Ok(top_glass) = self.brush(RgbaColor::new(1.0, 1.0, 1.0, 0.12), opacity) {
-                    self.render_target.DrawLine(
-                        D2D_POINT_2F { x: content.left + corner_r * 0.7, y: content.top + 1.0 },
-                        D2D_POINT_2F { x: content.right - corner_r * 0.7, y: content.top + 1.0 },
-                        &top_glass,
-                        0.9,
-                        None,
-                    );
-                }
-                if settings.contour_border_mode != ContourBorderMode::Borderless {
-                    let border_col = if settings.contour_border_mode == ContourBorderMode::Auto {
-                        accent.with_alpha(0.55)
+                crate::glass::draw_liquid_glass_panel(
+                    &self.render_target,
+                    pill_rr.rect,
+                    corner_r,
+                    colors.bg,
+                    crate::glass::wallpaper_refraction_accent(settings),
+                    if settings.contour_border_mode == ContourBorderMode::Auto {
+                        RgbaColor::new(
+                            accent.r * 0.28 + 0.72,
+                            accent.g * 0.28 + 0.72,
+                            accent.b * 0.28 + 0.72,
+                            0.24,
+                        )
+                    } else if settings.contour_border_mode == ContourBorderMode::Borderless {
+                        colors.bg
                     } else {
                         colors.border
-                    };
-                    if let Ok(b_br) = self.brush(border_col, opacity) {
-                        self.render_target.DrawRoundedRectangle(&pill_rr, &b_br, 1.15, None);
-                    }
-                }
+                    },
+                    fill_alpha * opacity,
+                    settings.glass_refraction,
+                );
             }
 
             // Content clip & dispatch
@@ -675,7 +734,7 @@ impl IslandRenderer {
                 IslandKind::Idle => {
                     if expanded {
                         crate::renderer_v2::draw_expanded_v2(
-                            self, content, state, user_data, colors.fg, colors.secondary, accent, active_tab, settings, opacity,
+                            self, content, state, user_data, colors.fg, colors.secondary, accent, active_tab, settings, opacity, time_sec,
                         );
                     } else if pill_h <= 14.0 {
                         // Ultra-slim resting line
@@ -789,12 +848,17 @@ impl IslandRenderer {
             return;
         }
         let col = if settings.contour_border_mode == ContourBorderMode::Auto {
-            accent.with_alpha(0.55)
+            RgbaColor::new(
+                accent.r * 0.28 + 0.72,
+                accent.g * 0.28 + 0.72,
+                accent.b * 0.28 + 0.72,
+                0.24,
+            )
         } else {
             border
         };
         if let Ok(br) = self.brush(col, opacity) {
-            self.render_target.DrawGeometry(geo, &br, 1.25, None);
+            self.render_target.DrawGeometry(geo, &br, 1.0, None);
         }
     }
 
@@ -1002,6 +1066,18 @@ impl IslandRenderer {
         rx
     }
 
+    pub(crate) unsafe fn draw_battery_ring(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        pct: u8,
+        charging: bool,
+        opacity: f32,
+    ) {
+        draw_battery_ring_on_rt(&self.render_target, cx, cy, radius, pct, charging, opacity);
+    }
+
     unsafe fn draw_idle_pill(
         &self,
         rect: D2D_RECT_F,
@@ -1014,7 +1090,8 @@ impl IslandRenderer {
         time_sec: f64,
     ) {
         let cy = (rect.top + rect.bottom) * 0.5;
-        self.draw_avatar_circle(rect.left + 20.0, cy, 11.5, settings, accent, fg, opacity);
+        // Left: Circular Battery Ring + Companion Face or blinking pill eyes
+        self.draw_battery_ring(rect.left + 18.0, cy, 8.2, state.battery.percent, state.battery.charging, opacity);
 
         let now = local_system_time();
         let clock_str = format_clock(&now, settings);
@@ -1030,7 +1107,10 @@ impl IslandRenderer {
             format!("{}  {}", clock_str, date_str)
         };
 
-        let mut rx = self.draw_resting_privacy_dots(cy, rect.right - 15.0, state, settings, opacity, time_sec);
+        let mut rx = self.draw_resting_privacy_dots(cy, rect.right - 14.0, state, settings, opacity, time_sec);
+        // Right: Lumora Companion Face Badge (kept per user request)
+        self.draw_avatar_circle(rx - 10.0, cy, 10.2, settings, accent, fg, opacity);
+        rx -= 24.0;
 
         if settings.show_speed_in_pill && state.hardware.net_down_kbps >= 1.0 {
             let spd = if state.hardware.net_down_kbps >= 1024.0 {
@@ -1039,23 +1119,23 @@ impl IslandRenderer {
                 format!("{:.0}K", state.hardware.net_down_kbps)
             };
             if let (Ok(fmt), Ok(s_br)) = (
-                self.text_format(&settings.font_family, 10.5 * settings.text_scale, true, 2),
+                self.text_format(&settings.font_family, 10.2 * settings.text_scale, true, 2),
                 self.brush(accent, opacity * 0.92),
             ) {
                 self.draw_text(
                     &spd,
-                    D2D_RECT_F { left: rx - 46.0, top: rect.top, right: rx - 4.0, bottom: rect.bottom },
+                    D2D_RECT_F { left: rx - 42.0, top: rect.top, right: rx - 2.0, bottom: rect.bottom },
                     &fmt,
                     &s_br,
                 );
-                rx -= 44.0;
+                rx -= 40.0;
             }
         }
 
         if settings.do_not_disturb_indicator && state.dnd.enabled {
             if let (Ok(br), Ok(fmt)) = (
                 self.brush(sec, opacity * 0.9),
-                self.text_format(&settings.font_family, 10.0, true, 1),
+                self.text_format(&settings.font_family, 9.8, true, 1),
             ) {
                 self.draw_text(
                     "DND",
@@ -1067,14 +1147,37 @@ impl IslandRenderer {
             }
         }
 
-        if let (Ok(fmt), Ok(fg_br)) = (
-            self.text_format(&settings.font_family, 12.2 * settings.text_scale, true, 1),
+        // Periodic blinking pill eyes every 9s (~0.9s window) or clean Clock/Date
+        let blink_phase = time_sec % 9.0;
+        let show_eyes = blink_phase > 8.15;
+        if show_eyes {
+            let cx = (rect.left + 30.0 + rx) * 0.5;
+            let eye_h = if blink_phase > 8.55 && blink_phase < 8.70 { 1.8 } else { 7.5 };
+            if let Ok(ebr) = self.brush(fg, opacity * 0.96) {
+                for dx in [-5.5f32, 5.5] {
+                    self.render_target.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: cx + dx - 2.2,
+                                top: cy - eye_h * 0.5,
+                                right: cx + dx + 2.2,
+                                bottom: cy + eye_h * 0.5,
+                            },
+                            radiusX: 2.0,
+                            radiusY: 2.0,
+                        },
+                        &ebr,
+                    );
+                }
+            }
+        } else if let (Ok(fmt), Ok(fg_br)) = (
+            self.text_format(&settings.font_family, 12.0 * settings.text_scale, true, 1),
             self.brush(fg, opacity),
         ) {
             let text_rc = D2D_RECT_F {
-                left: rect.left + 34.0,
+                left: rect.left + 30.0,
                 top: rect.top,
-                right: (rx - 4.0).max(rect.left + 80.0),
+                right: (rx - 4.0).max(rect.left + 84.0),
                 bottom: rect.bottom,
             };
             self.draw_text(&display, text_rc, &fmt, &fg_br);
@@ -1950,7 +2053,7 @@ impl IslandRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    unsafe fn draw_progress_bar(
+    pub(crate) unsafe fn draw_progress_bar(
         &self,
         rect: D2D_RECT_F,
         ratio: f32,
@@ -2450,11 +2553,15 @@ impl Drop for IslandRenderer {
     }
 }
 
+pub(crate) fn local_system_time_pub() -> SYSTEMTIME {
+    unsafe { GetLocalTime() }
+}
+
 fn local_system_time() -> SYSTEMTIME {
     unsafe { GetLocalTime() }
 }
 
-fn short_weekday(dow: u16) -> &'static str {
+pub(crate) fn short_weekday(dow: u16) -> &'static str {
     match dow {
         0 => "Sun",
         1 => "Mon",
@@ -2478,7 +2585,7 @@ fn long_weekday(dow: u16) -> &'static str {
     }
 }
 
-fn short_month(m: u16) -> &'static str {
+pub(crate) fn short_month(m: u16) -> &'static str {
     match m {
         1 => "Jan", 2 => "Feb", 3 => "Mar", 4 => "Apr", 5 => "May", 6 => "Jun",
         7 => "Jul", 8 => "Aug", 9 => "Sep", 10 => "Oct", 11 => "Nov", _ => "Dec",
@@ -2492,7 +2599,7 @@ fn long_month(m: u16) -> &'static str {
     }
 }
 
-fn format_clock(dt: &SYSTEMTIME, settings: &Settings) -> String {
+pub(crate) fn format_clock(dt: &SYSTEMTIME, settings: &Settings) -> String {
     match settings.clock_format {
         ClockFormat::Hour24 => {
             if settings.show_seconds {
@@ -2513,6 +2620,73 @@ fn format_clock(dt: &SYSTEMTIME, settings: &Settings) -> String {
             } else {
                 format!("{}:{:02} {}", hour12, dt.wMinute, suffix)
             }
+        }
+    }
+}
+
+pub(crate) unsafe fn draw_battery_ring_on_rt(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    pct: u8,
+    charging: bool,
+    opacity: f32,
+) {
+    let col = if pct <= 20 && !charging {
+        RgbaColor::new(0.94, 0.27, 0.27, 1.0)
+    } else {
+        RgbaColor::new(0.18, 0.84, 0.44, 1.0)
+    };
+    let bg_col = D2D1_COLOR_F { r: col.r, g: col.g, b: col.b, a: 0.24 * opacity };
+    let fg_col = D2D1_COLOR_F { r: col.r, g: col.g, b: col.b, a: 0.96 * opacity };
+    if let (Ok(bg_br), Ok(ring_br)) = (
+        rt.CreateSolidColorBrush(&bg_col, None),
+        rt.CreateSolidColorBrush(&fg_col, None),
+    ) {
+        rt.DrawEllipse(
+            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: radius, radiusY: radius },
+            &bg_br,
+            2.0,
+            None,
+        );
+        let frac = (pct as f32 / 100.0).clamp(0.08, 1.0);
+        let segs = ((frac * 18.0).round() as usize).max(2);
+        let mut prev = D2D_POINT_2F {
+            x: cx,
+            y: cy - radius,
+        };
+        for i in 1..=segs {
+            let ang = -std::f32::consts::FRAC_PI_2 + (i as f32 / segs as f32) * frac * std::f32::consts::TAU;
+            let pt = D2D_POINT_2F {
+                x: cx + ang.cos() * radius,
+                y: cy + ang.sin() * radius,
+            };
+            rt.DrawLine(prev, pt, &ring_br, 2.1, None);
+            prev = pt;
+        }
+        if charging {
+            rt.DrawLine(
+                D2D_POINT_2F { x: cx + 1.0, y: cy - 3.5 },
+                D2D_POINT_2F { x: cx - 1.5, y: cy + 0.3 },
+                &ring_br,
+                1.3,
+                None,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F { x: cx - 1.5, y: cy + 0.3 },
+                D2D_POINT_2F { x: cx + 1.4, y: cy + 0.3 },
+                &ring_br,
+                1.3,
+                None,
+            );
+            rt.DrawLine(
+                D2D_POINT_2F { x: cx + 1.4, y: cy + 0.3 },
+                D2D_POINT_2F { x: cx - 1.0, y: cy + 3.5 },
+                &ring_br,
+                1.3,
+                None,
+            );
         }
     }
 }

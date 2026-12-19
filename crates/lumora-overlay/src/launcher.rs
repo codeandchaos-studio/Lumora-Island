@@ -128,6 +128,10 @@ fn collect_shortcuts(dir: &PathBuf, depth: usize, out: &mut Vec<LauncherEntry>) 
     }
 }
 
+pub fn discover_installed_apps() -> Vec<LauncherEntry> {
+    APP_INDEX.lock().unwrap().clone()
+}
+
 pub fn query_launcher(query: &str, user_data: &LumoraUserData) -> Vec<LauncherEntry> {
     let trimmed = query.trim();
     let index = APP_INDEX.lock().unwrap();
@@ -157,6 +161,17 @@ pub fn query_launcher(query: &str, user_data: &LumoraUserData) -> Vec<LauncherEn
 
     let q = trimmed.to_ascii_lowercase();
     let mut matches: Vec<(i32, LauncherEntry)> = Vec::new();
+    if let Some(ans) = crate::desktop_tools::eval_math_or_units(trimmed) {
+        matches.push((
+            -1,
+            LauncherEntry {
+                label: ans.clone(),
+                subtitle: "Calculator & Unit Converter (Click to copy)".to_string(),
+                target: format!("copy:{ans}"),
+                kind: "Calc",
+            },
+        ));
+    }
     for item in index.iter() {
         let l = item.label.to_ascii_lowercase();
         if l.starts_with(&q) {
@@ -178,11 +193,41 @@ pub fn query_launcher(query: &str, user_data: &LumoraUserData) -> Vec<LauncherEn
             ));
         }
     }
+    for cb in &user_data.clipboard_items {
+        if cb.text.to_ascii_lowercase().contains(&q) {
+            matches.push((
+                2,
+                LauncherEntry {
+                    label: cb.text.chars().take(42).collect(),
+                    subtitle: "Clipboard History (Click to copy)".to_string(),
+                    target: format!("copy:{}", cb.text),
+                    kind: "Clip",
+                },
+            ));
+        }
+    }
+    if matches.is_empty() {
+        let encoded = lumora_core::updater::url_encode_query(trimmed);
+        matches.push((
+            3,
+            LauncherEntry {
+                label: format!("Search Web: {trimmed}"),
+                subtitle: "Open in default browser".to_string(),
+                target: format!("https://www.google.com/search?q={encoded}"),
+                kind: "Web",
+            },
+        ));
+    }
     matches.sort_by_key(|(score, _)| *score);
     matches.into_iter().take(10).map(|(_, e)| e).collect()
 }
 
 pub fn execute_launcher_entry(entry: &LauncherEntry) {
+    if let Some(copy_val) = entry.target.strip_prefix("copy:") {
+        crate::desktop_tools::copy_text_to_clipboard(copy_val);
+        crate::desktop_tools::push_lumora_toast("Copied Result", copy_val);
+        return;
+    }
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())

@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use lumora_core::{ClipboardItem, RuntimeTelemetry, TrayAppSnapshot, storage};
+use lumora_core::{ClipboardItem, RuntimeTelemetry, TrayAppSnapshot, TriggerKind, live_data, storage};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL, CloseHandle, FILETIME, HGLOBAL, HWND, LPARAM};
 use windows::Win32::Media::Audio::{
@@ -45,6 +45,59 @@ use crate::watchers::should_stop;
 
 pub fn spawn() {
     std::thread::spawn(system_poll_loop);
+    std::thread::spawn(live_widgets_poll_loop);
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetDiskFreeSpaceExW(
+        lp_directory_name: *const u16,
+        lp_free_bytes_available_to_caller: *mut u64,
+        lp_total_number_of_bytes: *mut u64,
+        lp_total_number_of_free_bytes: *mut u64,
+    ) -> i32;
+}
+
+fn query_disk_c_usage() -> (f32, f32) {
+    #[cfg(windows)]
+    unsafe {
+        let root: Vec<u16> = OsStr::new("C:\\").encode_wide().chain(Some(0)).collect();
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        if GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) != 0 && total > 0 {
+            let free_gb = avail as f32 / (1024.0 * 1024.0 * 1024.0);
+            let used_pct = ((total.saturating_sub(avail)) as f32 / total as f32) * 100.0;
+            return (used_pct.clamp(0.0, 100.0), free_gb);
+        }
+    }
+    (0.0, 0.0)
+}
+
+fn live_widgets_poll_loop() {
+    std::thread::sleep(Duration::from_secs(2));
+    let mut last_full = Instant::now() - Duration::from_secs(600);
+    let mut snap = storage::load_live_widgets_snapshot();
+    loop {
+        if should_stop() {
+            break;
+        }
+        live_data::read_local_ai_cli_usage(&mut snap);
+        if last_full.elapsed() >= Duration::from_secs(120) {
+            last_full = Instant::now();
+            let s = storage::load_settings();
+            live_data::refresh_weather(&s.weather_city, s.weather_lat, s.weather_lon, &mut snap);
+            live_data::refresh_markets(&s.currency_base, &s.currency_target, &mut snap);
+            live_data::refresh_public_profiles(&s.github_username, &s.leetcode_username, &mut snap);
+            snap.updated_unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        }
+        storage::save_live_widgets_snapshot(&snap);
+        for _ in 0..15 {
+            if should_stop() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
 }
 
 fn is_clipboard_excluded() -> bool {
@@ -366,8 +419,25 @@ fn system_poll_loop() {
             !fg_w.0.is_null() && IsZoomed(fg_w).as_bool()
         };
 
+        let (disk_c_pct, disk_c_free_gb) = if tick_count % 15 == 1 {
+            query_disk_c_usage()
+        } else {
+            let cached = storage::load_runtime_telemetry();
+            (cached.disk_c_pct, cached.disk_c_free_gb)
+        };
+        let active_app = foreground_app_label().unwrap_or_default();
+        let monitor_count = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+                windows::Win32::UI::WindowsAndMessaging::SM_CMONITORS,
+            )
+            .max(1) as u32
+        };
+
         let rt_snapshot = {
             let mut st = GLOBAL_STATE.lock().unwrap();
+            if st.privacy.mic_active != mic_active || st.privacy.cam_active != cam_active || st.is_maximized_window != max_fg || dnd_changed {
+                crate::state::bump_overlay_dirty();
+            }
             st.privacy.mic_active = mic_active;
             st.privacy.cam_active = cam_active;
             st.is_maximized_window = max_fg;
@@ -392,6 +462,8 @@ fn system_poll_loop() {
                 st.hardware.ram_history.remove(0);
             }
             st.hardware.ram_history.push(ram_pct);
+            let bat_pct = st.battery.percent;
+            let bat_chg = st.battery.charging;
             RuntimeTelemetry {
                 wifi_ssid: cached_wifi.0.clone(),
                 wifi_signal: cached_wifi.1,
@@ -406,6 +478,17 @@ fn system_poll_loop() {
                 mic_active,
                 cam_active,
                 active_lyric: st.active_lyric.clone(),
+                active_app_exe: active_app.clone(),
+                cpu_pct,
+                ram_pct,
+                ram_used_gb,
+                ram_total_gb,
+                disk_c_pct,
+                disk_c_free_gb,
+                battery_pct: bat_pct,
+                battery_charging: bat_chg,
+                monitor_count,
+                top_apps: vec![(active_app.clone(), cpu_pct.min(100.0))],
                 tray_apps: cached_tray.clone(),
             }
         };
@@ -414,35 +497,93 @@ fn system_poll_loop() {
             storage::save_runtime_telemetry(&rt_snapshot);
         }
 
-        // 5. Screen time accumulator (roughly 1s ticks every 2nd loop = 1.4s -> flush every 20s)
+        // 5. Screen time accumulator + Hourly Day Timeline + Auto Profile / Sunset / Resource Triggers
         if tick_count % 2 == 0 {
-            if let Some(app_name) = foreground_app_label() {
-                *pending_app_secs.entry(app_name).or_insert(0) += 1;
+            if !active_app.is_empty() {
+                *pending_app_secs.entry(active_app.clone()).or_insert(0) += 1;
             }
             if last_screen_flush.elapsed() >= Duration::from_secs(20) && !pending_app_secs.is_empty() {
                 last_screen_flush = Instant::now();
-                let today_key = unsafe {
+                let (today_key, cur_hour) = unsafe {
                     let st_tm = windows::Win32::System::SystemInformation::GetLocalTime();
-                    format!("{:04}-{:02}-{:02}", st_tm.wYear, st_tm.wMonth, st_tm.wDay)
+                    (
+                        format!("{:04}-{:02}-{:02}", st_tm.wYear, st_tm.wMonth, st_tm.wDay),
+                        (st_tm.wHour as usize).min(23),
+                    )
                 };
                 let mut data = storage::load_user_data();
                 if data.settings.screen_time_enabled {
                     if data.screen_time.date_key != today_key {
+                        storage::archive_screentime_day(&data.screen_time);
                         data.screen_time.date_key = today_key;
                         data.screen_time.today_seconds.clear();
+                        data.screen_time.hourly_seconds = vec![0; 24];
                     }
+                    if data.screen_time.hourly_seconds.len() != 24 {
+                        data.screen_time.hourly_seconds.resize(24, 0);
+                    }
+                    let mut total_delta = 0u32;
                     for (app, secs) in std::mem::take(&mut pending_app_secs) {
+                        total_delta = total_delta.saturating_add(secs as u32);
                         *data.screen_time.today_seconds.entry(app.clone()).or_insert(0) += secs;
                         *data.screen_time.total_seconds.entry(app).or_insert(0) += secs;
                     }
+                    data.screen_time.hourly_seconds[cur_hour] =
+                        data.screen_time.hourly_seconds[cur_hour].saturating_add(total_delta);
+                    storage::archive_screentime_day(&data.screen_time);
                     let _ = storage::save_user_data(&data);
                 } else {
                     pending_app_secs.clear();
                 }
+
+                // Evaluate Auto-Sunset & Auto-Switching Profile Triggers
+                let mut changed_settings = false;
+                if data.settings.auto_sunset_theme {
+                    let want_light = cur_hour >= 7 && cur_hour < 18;
+                    let target_theme = if want_light { "porcelain" } else { "lumora-obsidian" };
+                    if data.settings.theme_preset != target_theme {
+                        data.settings.apply_theme_preset(target_theme);
+                        changed_settings = true;
+                    }
+                }
+                for trig in &data.profile_triggers {
+                    if !trig.enabled {
+                        continue;
+                    }
+                    let matched = match trig.kind {
+                        TriggerKind::ActiveApp => !active_app.is_empty() && active_app.to_ascii_lowercase().contains(&trig.condition.to_ascii_lowercase()),
+                        TriggerKind::MonitorCount => trig.condition.trim().parse::<u32>().map(|m| m == monitor_count).unwrap_or(false),
+                        TriggerKind::TimeRange => {
+                            if let Some((a, b)) = trig.condition.split_once('-') {
+                                let ha = a.split(':').next().and_then(|x| x.trim().parse::<usize>().ok()).unwrap_or(99);
+                                let hb = b.split(':').next().and_then(|x| x.trim().parse::<usize>().ok()).unwrap_or(99);
+                                cur_hour >= ha && cur_hour < hb
+                            } else { false }
+                        }
+                    };
+                    if matched && data.settings.active_profile != trig.profile_id {
+                        if let Some(prof) = lumora_core::widgets::find_profile(&trig.profile_id) {
+                            data.settings.active_profile = prof.id.to_string();
+                            data.settings.dock_left_widgets = prof.dock_left_widgets.iter().map(|s| s.to_string()).collect();
+                            data.settings.dock_right_widgets = prof.dock_right_widgets.iter().map(|s| s.to_string()).collect();
+                            changed_settings = true;
+                        }
+                        break;
+                    }
+                }
+                if changed_settings {
+                    let _ = storage::save_settings(&data.settings);
+                }
+                if data.settings.storage_alert_pct > 0 && disk_c_pct >= data.settings.storage_alert_pct as f32 && tick_count % 300 == 0 {
+                    crate::desktop_tools::push_lumora_toast(
+                        "Storage Alert",
+                        &format!("Drive C: is {:.0}% full ({:.1} GB free)", disk_c_pct, disk_c_free_gb),
+                    );
+                }
             }
         }
 
-        std::thread::sleep(Duration::from_millis(700));
+        std::thread::sleep(Duration::from_millis(1500));
     }
     unsafe {
         CoUninitialize();

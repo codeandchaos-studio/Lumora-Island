@@ -14,12 +14,12 @@ unsafe fn draw_input_box(
 ) {
     st.hits.push(HitBox { rect, action: focus_action });
     if let (Ok(bg), Ok(bd)) = (
-        ui.rt.CreateSolidColorBrush(&c(0x070B13, 1.0), None),
-        ui.rt.CreateSolidColorBrush(&c(if active { 0x22D3EE } else { 0x334155 }, 0.95), None),
+        ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, if active { 0.09 } else { 0.05 }), None),
+        ui.rt.CreateSolidColorBrush(&c(if active { 0x38BDF8 } else { 0xFFFFFF }, if active { 0.80 } else { 0.14 }), None),
     ) {
-        let rr = D2D1_ROUNDED_RECT { rect, radiusX: 8.0, radiusY: 8.0 };
+        let rr = D2D1_ROUNDED_RECT { rect, radiusX: 10.0, radiusY: 10.0 };
         ui.rt.FillRoundedRectangle(&rr, &bg);
-        ui.rt.DrawRoundedRectangle(&rr, &bd, if active { 1.5 } else { 1.0 }, None);
+        ui.rt.DrawRoundedRectangle(&rr, &bd, if active { 1.3 } else { 0.9 }, None);
     }
     let label = if draft.is_empty() && !active {
         placeholder.to_string()
@@ -28,7 +28,7 @@ unsafe fn draw_input_box(
     } else {
         draft.to_string()
     };
-    let col = if draft.is_empty() && !active { c(0x64748B, 1.0) } else { c(0xF1F5F9, 1.0) };
+    let col = if draft.is_empty() && !active { c(0x94A3B8, 0.85) } else { c(0xF8FAFC, 1.0) };
     ui.draw_text("Segoe UI Variable Text", &label, D2D_RECT_F { left: rect.left + 12.0, right: rect.right - 12.0, ..rect }, 12.2, 0, 0, col);
 }
 
@@ -69,7 +69,7 @@ pub unsafe fn draw_workspace_tab(
             let ry = y + 90.0 + (i as f32) * 34.0;
             let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 102.0, bottom: ry + 28.0 };
             st.hits.push(HitBox { rect: row_rc, action: Action::ToggleTask(note.id) });
-            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
                 ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
             }
             let mark = if note.done { "[x]" } else { "[ ]" };
@@ -108,7 +108,7 @@ pub unsafe fn draw_workspace_tab(
         for (i, item) in clips.iter().take(6).enumerate() {
             let ry = y + 50.0 + (i as f32) * 34.0;
             let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 160.0, bottom: ry + 28.0 };
-            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
                 ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
             }
             let preview: String = item.text.chars().take(72).collect();
@@ -151,7 +151,7 @@ pub unsafe fn draw_workspace_tab(
         for (i, item) in shelf.iter().take(5).enumerate() {
             let ry = y + 50.0 + (i as f32) * 34.0;
             let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 160.0, bottom: ry + 28.0 };
-            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
                 ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
             }
             let kb = (item.size_bytes / 1024).max(1);
@@ -200,7 +200,7 @@ pub unsafe fn draw_workspace_tab(
             let ry = y + 90.0 + (i as f32) * 34.0;
             let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 102.0, bottom: ry + 28.0 };
             st.hits.push(HitBox { rect: row_rc, action: Action::ToggleReminder(rem.id) });
-            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
                 ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
             }
             let mark = if rem.completed { "[x]" } else { "[ ]" };
@@ -248,7 +248,7 @@ pub unsafe fn draw_workspace_tab(
         for (i, qn) in qnotes.iter().take(4).enumerate() {
             let ry = y + 90.0 + (i as f32) * 34.0;
             let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 102.0, bottom: ry + 28.0 };
-            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
                 ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
             }
             ui.draw_text("Segoe UI Variable Text", &qn.body, D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 8.0, ..row_rc }, 12.0, 0, 0, c(0xE2E8F0, 1.0));
@@ -296,7 +296,7 @@ pub unsafe fn draw_workspace_tab(
     for (i, ev) in events.iter().take(4).enumerate() {
         let ry = y + 156.0 + (i as f32) * 34.0;
         let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
-        if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+        if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
             ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
         }
         let line = if ev.location.is_empty() {
@@ -307,7 +307,26 @@ pub unsafe fn draw_workspace_tab(
         ui.draw_text("Segoe UI Variable Text", &line, D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 10.0, ..row_rc }, 11.8, 0, 0, c(0xE2E8F0, 1.0));
     }
 
-    y + cal_h + 16.0
+    y += cal_h + 16.0;
+
+    // 7. Window Layouts & Offline Prayer Times
+    y = draw_window_layouts_card(ui, st, cx, y, cw);
+
+    // 8. Offline Prayer Times & Sun Arc Card
+    let c_pr = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 164.0 };
+    ui.draw_card(c_pr, "Offline Prayer Times & Solar Sun Arc");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Enable Prayer Tab Inside Island", "Offline countdown & horizon sun arc across cities", st.settings.prayer_enabled, "prayer_enabled");
+    let cities = ["London", "New York", "Dubai", "Istanbul", "Cairo", "Kuala Lumpur"];
+    let bw = (cw - 36.0 - 30.0) / 6.0;
+    for (i, &city) in cities.iter().enumerate() {
+        let rc = D2D_RECT_F { left: cx + 18.0 + (i as f32) * (bw + 6.0), top: y + 96.0, right: cx + 18.0 + (i as f32) * (bw + 6.0) + bw, bottom: y + 128.0 };
+        let act = st.settings.prayer_city.eq_ignore_ascii_case(city);
+        let hov = st.hovered_idx == Some(st.hits.len());
+        st.hits.push(HitBox { rect: rc, action: Action::SelectPrayerCity(i) });
+        ui.draw_btn(rc, city, act, hov);
+    }
+
+    y + 180.0
 }
 
 pub unsafe fn draw_notifications_tab(
@@ -346,7 +365,7 @@ pub unsafe fn draw_notifications_tab(
         for (i, n) in notifs.iter().take(8).enumerate() {
             let ry = y + 50.0 + (i as f32) * 38.0;
             let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 98.0, bottom: ry + 32.0 };
-            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
                 ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
             }
             let line = format!("{} - {}: {} ({})", n.app_name, n.title, n.body, n.time_label);
@@ -437,21 +456,29 @@ pub unsafe fn draw_dock_tab(
     mut y: f32,
     cw: f32,
 ) -> f32 {
-    let s = &st.settings;
-    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 324.0 };
-    ui.draw_card(c1, "Bottom Glass Dock & Taskbar Integration");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Enable Bottom Glass Dock", "Show floating macOS-style sapphire glass dock at bottom center", s.dock_enabled, "dock_enabled");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 86.0, cw - 36.0, "Replace Windows Taskbar", "Hide native taskbar when active; auto-restores cleanly on off or exit", s.dock_replace_taskbar, "dock_replace_taskbar");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 132.0, cw - 36.0, "Auto-Hide Dock", "Slide dock below the bottom bezel until cursor approaches", s.dock_auto_hide, "dock_auto_hide");
+    let s = &st.settings.clone();
+    let c1 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 470.0 };
+    ui.draw_card(c1, "Floating Liquid Glass Dock & Taskbar Integration");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Enable Liquid Glass Dock", "Show floating optical glass dock along your chosen screen edge", s.dock_enabled, "dock_enabled");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 84.0, cw - 36.0, "Replace Windows Taskbar", "Hide native taskbar when active; auto-restores cleanly on off or exit", s.dock_replace_taskbar, "dock_replace_taskbar");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 128.0, cw - 36.0, "Auto-Hide Dock", "Slide dock below the bezel until cursor approaches", s.dock_auto_hide, "dock_auto_hide");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 172.0, cw - 36.0, "Show Live Widgets in Dock", "Display Left/Right live widget pills flanking apps", s.dock_show_widgets, "dock_show_widgets");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 216.0, cw - 36.0, "Only-Apps Mini Pill Mode", "Collapse widgets down to a compact floating apps capsule", s.dock_only_apps_pill, "dock_only_apps_pill");
 
-    ui.draw_slider(&mut st.hits, cx + 18.0, y + 184.0, cw - 36.0, "Dock Icon Size", &format!("{:.0} px", s.dock_size), s.dock_size, 36.0, 68.0, "dock_size");
-    ui.draw_slider(&mut st.hits, cx + 18.0, y + 234.0, cw - 36.0, "Hover Magnification", &format!("{:.2}x", s.dock_magnification), s.dock_magnification, 1.0, 1.75, "dock_magnification");
+    ui.draw_chip_group(&mut st.hits, cx + 18.0, y + 266.0, cw - 36.0, "Dock Screen Edge", &[
+        ("Bottom Edge", s.dock_edge == lumora_core::DockEdge::Bottom, Action::SetDockEdge(lumora_core::DockEdge::Bottom)),
+        ("Left Edge", s.dock_edge == lumora_core::DockEdge::Left, Action::SetDockEdge(lumora_core::DockEdge::Left)),
+        ("Right Edge", s.dock_edge == lumora_core::DockEdge::Right, Action::SetDockEdge(lumora_core::DockEdge::Right)),
+    ]);
 
-    let rst_tb_rc = D2D_RECT_F { left: cx + 18.0, top: y + 280.0, right: cx + 248.0, bottom: y + 312.0 };
+    ui.draw_slider(&mut st.hits, cx + 18.0, y + 328.0, cw - 36.0, "Dock Icon Size", &format!("{:.0} px", s.dock_size), s.dock_size, 36.0, 68.0, "dock_size");
+    ui.draw_slider(&mut st.hits, cx + 18.0, y + 378.0, cw - 36.0, "Hover Magnification", &format!("{:.2}x", s.dock_magnification), s.dock_magnification, 1.0, 1.75, "dock_magnification");
+
+    let rst_tb_rc = D2D_RECT_F { left: cx + 18.0, top: y + 424.0, right: cx + 248.0, bottom: y + 456.0 };
     let h_tb = st.hovered_idx == Some(st.hits.len());
     st.hits.push(HitBox { rect: rst_tb_rc, action: Action::RestoreWindowsTaskbar });
     ui.draw_btn(rst_tb_rc, "Restore Windows Taskbar Now", false, h_tb);
-    y += 340.0;
+    y += 486.0;
 
     let apps = st.settings.dock_pinned_apps.clone();
     let vis_apps = apps.len().min(10);
@@ -475,7 +502,7 @@ pub unsafe fn draw_dock_tab(
         for (i, app) in apps.iter().take(10).enumerate() {
             let ry = y + 50.0 + (i as f32) * 34.0;
             let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 102.0, bottom: ry + 28.0 };
-            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0x0B1220, 0.95), None) {
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
                 ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
             }
             ui.draw_text("Segoe UI Variable Text", &format!("{}   ({})", app.name, app.target), D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 8.0, ..row_rc }, 11.8, 1, 0, c(0xE2E8F0, 1.0));
@@ -488,4 +515,45 @@ pub unsafe fn draw_dock_tab(
     }
 
     y + c2_h + 16.0
+}
+
+pub unsafe fn draw_window_layouts_card(
+    ui: &ControlUi,
+    st: &mut ControlState,
+    cx: f32,
+    y: f32,
+    cw: f32,
+) -> f32 {
+    let layouts = st.user_data.window_layouts.clone();
+    let vis_l = layouts.len().min(5);
+    let ly_h = 98.0 + (vis_l.max(1) as f32) * 34.0;
+    let c_ly = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + ly_h };
+    ui.draw_card(c_ly, &format!("Saved Window Layouts ({})", layouts.len()));
+    let svl_rc = D2D_RECT_F { left: cx + cw - 196.0, top: y + 12.0, right: cx + cw - 18.0, bottom: y + 38.0 };
+    let h_svl = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: svl_rc, action: Action::SaveWindowLayoutNow });
+    ui.draw_btn(svl_rc, "Save Current Windows", true, h_svl);
+    if layouts.is_empty() {
+        ui.draw_text("Segoe UI Variable Text", "Save window positions across monitors and restore them in 1 click.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x94A3B8, 1.0));
+    } else {
+        for (i, ly) in layouts.iter().take(5).enumerate() {
+            let ry = y + 50.0 + (i as f32) * 34.0;
+            let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 178.0, bottom: ry + 28.0 };
+            if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
+                ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 8.0, radiusY: 8.0 }, &rbg);
+            }
+            ui.draw_text("Segoe UI Variable Text", &format!("{} ({} windows · {} monitor)", ly.name, ly.windows.len(), ly.monitor_count), D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 8.0, ..row_rc }, 11.8, 1, 0, c(0xE2E8F0, 1.0));
+
+            let rs_rc = D2D_RECT_F { left: cx + cw - 170.0, top: ry, right: cx + cw - 98.0, bottom: ry + 28.0 };
+            let h_rs = st.hovered_idx == Some(st.hits.len());
+            st.hits.push(HitBox { rect: rs_rc, action: Action::RestoreWindowLayout(i) });
+            ui.draw_btn(rs_rc, "Restore", true, h_rs);
+
+            let dl_rc = D2D_RECT_F { left: cx + cw - 92.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
+            let h_dl = st.hovered_idx == Some(st.hits.len());
+            st.hits.push(HitBox { rect: dl_rc, action: Action::DeleteWindowLayout(ly.id) });
+            ui.draw_btn(dl_rc, "Delete", false, h_dl);
+        }
+    }
+    y + ly_h + 16.0
 }

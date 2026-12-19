@@ -143,6 +143,68 @@ pub struct DockPinnedApp {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct SavedWindowRect {
+    pub title: String,
+    pub exe: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowLayoutPreset {
+    pub id: u64,
+    pub name: String,
+    pub monitor_count: u32,
+    pub windows: Vec<SavedWindowRect>,
+    pub launch_missing_apps: bool,
+    pub saved_label: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockGroup {
+    pub id: String,
+    pub name: String,
+    pub apps: Vec<DockPinnedApp>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinnedWebSite {
+    pub id: u64,
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TriggerKind {
+    TimeRange,
+    ActiveApp,
+    MonitorCount,
+}
+
+impl Default for TriggerKind {
+    fn default() -> Self {
+        Self::ActiveApp
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileTrigger {
+    pub id: u64,
+    pub kind: TriggerKind,
+    pub condition: String, // e.g. "09:00-17:00", "code.exe", or "2"
+    pub profile_id: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RuntimeTelemetry {
     pub wifi_ssid: String,
     pub wifi_signal: u8,
@@ -157,15 +219,108 @@ pub struct RuntimeTelemetry {
     pub mic_active: bool,
     pub cam_active: bool,
     pub active_lyric: String,
+    pub active_app_exe: String,
+    pub cpu_pct: f32,
+    pub ram_pct: f32,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+    pub disk_c_pct: f32,
+    pub disk_c_free_gb: f32,
+    pub battery_pct: u8,
+    pub battery_charging: bool,
+    pub monitor_count: u32,
+    pub top_apps: Vec<(String, f32)>,
     pub tray_apps: Vec<TrayAppSnapshot>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScreenTimeStore {
     pub date_key: String,
     pub today_seconds: BTreeMap<String, u64>,
     pub total_seconds: BTreeMap<String, u64>,
+    pub hourly_seconds: Vec<u32>,
+}
+
+impl Default for ScreenTimeStore {
+    fn default() -> Self {
+        Self {
+            date_key: String::new(),
+            today_seconds: BTreeMap::new(),
+            total_seconds: BTreeMap::new(),
+            hourly_seconds: vec![0; 24],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WaterLog {
+    pub date_key: String,
+    pub ml: u32,
+    pub goal_ml: u32,
+}
+
+impl Default for WaterLog {
+    fn default() -> Self {
+        Self {
+            date_key: String::new(),
+            ml: 1200,
+            goal_ml: 2000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FinanceEntry {
+    pub id: u64,
+    pub is_income: bool,
+    pub amount: f64,
+    pub category: String,
+    pub account: String,
+    pub note: String,
+    pub date_label: String,
+    pub timestamp_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FinanceStore {
+    pub currency_symbol: String,
+    pub monthly_budget: f64,
+    pub entries: Vec<FinanceEntry>,
+}
+
+impl Default for FinanceStore {
+    fn default() -> Self {
+        Self {
+            currency_symbol: "$".to_string(),
+            monthly_budget: 2500.0,
+            entries: vec![
+                FinanceEntry {
+                    id: 1,
+                    is_income: true,
+                    amount: 3200.0,
+                    category: "Salary".to_string(),
+                    account: "Main space".to_string(),
+                    note: "Monthly deposit".to_string(),
+                    date_label: "Dec 15".to_string(),
+                    timestamp_unix: 0,
+                },
+                FinanceEntry {
+                    id: 2,
+                    is_income: false,
+                    amount: 14.50,
+                    category: "Coffee".to_string(),
+                    account: "Main space".to_string(),
+                    note: "Espresso & pastry".to_string(),
+                    date_label: "Today".to_string(),
+                    timestamp_unix: 0,
+                },
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,7 +337,13 @@ pub struct LumoraUserData {
     pub calendar_events: Vec<CalendarEventItem>,
     pub recent_launches: Vec<RecentLaunchItem>,
     pub notifications: Vec<NotificationHistoryItem>,
+    pub window_layouts: Vec<WindowLayoutPreset>,
+    pub dock_groups: Vec<DockGroup>,
+    pub pinned_sites: Vec<PinnedWebSite>,
+    pub profile_triggers: Vec<ProfileTrigger>,
     pub screen_time: ScreenTimeStore,
+    pub water_log: WaterLog,
+    pub finance: FinanceStore,
     pub custom_avatar_file: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
@@ -202,7 +363,18 @@ impl Default for LumoraUserData {
             calendar_events: Vec::new(),
             recent_launches: Vec::new(),
             notifications: Vec::new(),
+            window_layouts: Vec::new(),
+            dock_groups: Vec::new(),
+            pinned_sites: vec![
+                PinnedWebSite { id: 1, name: "YouTube".to_string(), url: "https://www.youtube.com".to_string() },
+                PinnedWebSite { id: 2, name: "YT Music".to_string(), url: "https://music.youtube.com".to_string() },
+                PinnedWebSite { id: 3, name: "Spotify".to_string(), url: "https://open.spotify.com".to_string() },
+                PinnedWebSite { id: 4, name: "GitHub".to_string(), url: "https://github.com".to_string() },
+            ],
+            profile_triggers: Vec::new(),
             screen_time: ScreenTimeStore::default(),
+            water_log: WaterLog::default(),
+            finance: FinanceStore::default(),
             custom_avatar_file: None,
             extra: BTreeMap::new(),
         }

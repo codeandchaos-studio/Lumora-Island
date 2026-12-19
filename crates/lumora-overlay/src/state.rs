@@ -311,7 +311,10 @@ pub struct SharedState {
     pub wifi_radio_on: bool,
     pub bluetooth_radio_on: bool,
     pub night_light_on: bool,
+    pub keep_awake: bool,
+    pub mic_muted: bool,
     pub is_maximized_window: bool,
+    pub active_beam_qr: Option<(String, usize, Vec<bool>)>,
     pub active_lyric: String,
     pub next_lyric: String,
     pub volume: VolumeSnapshot,
@@ -335,6 +338,16 @@ pub struct SharedState {
     pub shelf_scroll: usize,
     pub focus_scroll: usize,
     pub notif_scroll: usize,
+    pub focus_mode: u8,
+    pub focus_blocks_mins: u32,
+    pub stopwatch_sec: f64,
+    pub stopwatch_running: bool,
+    pub pomodoro_done_today: u32,
+    pub clip_filter: u8,
+    pub shelf_view_clips: bool,
+    pub finance_is_income: bool,
+    pub finance_preset_idx: usize,
+    pub transfer_send_mode: bool,
     pub media_command_queue: Vec<MediaCommand>,
 }
 
@@ -358,7 +371,10 @@ impl Default for SharedState {
             wifi_radio_on: true,
             bluetooth_radio_on: false,
             night_light_on: false,
+            keep_awake: false,
+            mic_muted: false,
             is_maximized_window: false,
+            active_beam_qr: None,
             active_lyric: String::new(),
             next_lyric: String::new(),
             volume: VolumeSnapshot::default(),
@@ -382,12 +398,28 @@ impl Default for SharedState {
             shelf_scroll: 0,
             focus_scroll: 0,
             notif_scroll: 0,
+            focus_mode: 1,
+            focus_blocks_mins: 25,
+            stopwatch_sec: 0.0,
+            stopwatch_running: false,
+            pomodoro_done_today: 0,
+            clip_filter: 0,
+            shelf_view_clips: false,
+            finance_is_income: false,
+            finance_preset_idx: 0,
+            transfer_send_mode: false,
             media_command_queue: Vec::new(),
         }
     }
 }
 
 pub static GLOBAL_STATE: LazyLock<Mutex<SharedState>> = LazyLock::new(|| Mutex::new(SharedState::default()));
+pub static OVERLAY_DIRTY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[inline]
+pub fn bump_overlay_dirty() {
+    OVERLAY_DIRTY_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub fn choose_active_kind(state: &SharedState, settings: &Settings, now: Instant) -> IslandKind {
     let active_until = |t: Option<Instant>| t.map(|end| end > now).unwrap_or(false);

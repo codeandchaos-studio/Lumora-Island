@@ -6,46 +6,32 @@ use crate::renderer::{HitAction, HitTarget, IslandRenderer};
 use crate::state::SharedState;
 
 pub fn enabled_modules(settings: &Settings) -> Vec<&'static str> {
+    let valid: &[&str] = &[
+        "home", "music", "focus", "water", "shelf", "transfer", "tasks", "calendar", "weather",
+        "prayer", "finance", "control", "tools",
+    ];
     let mut out = Vec::new();
-    for id in &settings.module_order {
-        if settings.disabled_modules.iter().any(|d| d == id) {
-            continue;
-        }
-        let canon = match id.as_str() {
-            "overview" => "overview",
-            "shelf" => {
-                if settings.file_tray { "shelf" } else { continue }
+    for id in &settings.notch_pages_enabled {
+        let low = id.to_ascii_lowercase();
+        if let Some(&canon) = valid.iter().find(|&&v| v == low) {
+            if canon == "shelf" && !settings.file_tray && !settings.clipboard {
+                continue;
             }
-            "clipboard" => {
-                if settings.clipboard { "clipboard" } else { continue }
+            if canon == "prayer" && !settings.prayer_enabled && settings.notch_pages_enabled.len() <= 10 {
+                continue;
             }
-            "focus" => {
-                if settings.timer || settings.notes_enabled { "focus" } else { continue }
+            if !out.contains(&canon) {
+                out.push(canon);
             }
-            "system" => {
-                if settings.hardware_monitor || settings.screen_time_enabled { "system" } else { continue }
-            }
-            _ => continue,
-        };
-        if !out.contains(&canon) {
-            out.push(canon);
         }
     }
     if out.is_empty() {
-        out.push("overview");
+        out.extend_from_slice(&[
+            "home", "music", "focus", "water", "shelf", "transfer", "tasks", "calendar",
+            "weather", "prayer", "finance", "control",
+        ]);
     }
     out
-}
-
-fn module_label(id: &str) -> &'static str {
-    match id {
-        "overview" => "Overview",
-        "shelf" => "Shelf",
-        "clipboard" => "Clipboard",
-        "focus" => "Focus",
-        "system" => "System",
-        _ => "Overview",
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -60,6 +46,7 @@ pub unsafe fn draw_expanded_v2(
     active_tab: usize,
     settings: &Settings,
     opacity: f32,
+    time_sec: f64,
 ) {
     if state.command_bar.active {
         draw_command_bar(r, rect, state, user_data, fg, sec, accent, settings, opacity);
@@ -70,67 +57,217 @@ pub unsafe fn draw_expanded_v2(
     let idx = active_tab % tabs.len();
     let active_id = tabs[idx];
 
-    let close_w = 46.0;
-    let tab_area_w = (rect.right - rect.left - 36.0 - close_w).max(180.0);
-    let tab_w = (tab_area_w / (tabs.len() as f32)).min(88.0);
-    for (i, &id) in tabs.iter().enumerate() {
-        let trc = D2D_RECT_F {
-            left: rect.left + 16.0 + (i as f32) * tab_w,
-            top: rect.top + 10.0,
-            right: rect.left + 16.0 + ((i + 1) as f32) * tab_w - 4.0,
-            bottom: rect.top + 32.0,
-        };
-        r.hit_targets.push(HitTarget {
-            rect: trc,
-            action: HitAction::SelectTab(i),
-        });
-        if i == idx {
-            if let Ok(pill_br) = r.brush(accent, 0.22 * opacity) {
-                r.render_target.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT { rect: trc, radiusX: 7.0, radiusY: 7.0 },
-                    &pill_br,
-                );
-            }
-        }
-        if let (Ok(fmt), Ok(br)) = (
-            r.text_format(&settings.font_family, 10.8 * settings.text_scale, i == idx, 1),
-            r.brush(if i == idx { fg } else { sec }, opacity),
-        ) {
-            r.draw_text(module_label(id), trc, &fmt, &br);
-        }
+    // Notch Header Bar: [Page Title]   (Battery Ring) Sat 19 Dec  14:42   [Theme] [Avatar] [Close]
+    let title_str = if active_id == "shelf" && state.shelf_view_clips {
+        "Clipboard"
+    } else {
+        crate::notch_pages::page_label(active_id)
+    };
+    if let (Ok(hf), Ok(fgb)) = (
+        r.text_format(&settings.font_family, 12.2 * settings.text_scale, true, 0),
+        r.brush(fg, opacity),
+    ) {
+        r.draw_text(
+            title_str,
+            D2D_RECT_F { left: rect.left + 18.0, top: rect.top + 8.0, right: rect.left + 146.0, bottom: rect.top + 32.0 },
+            &hf,
+            &fgb,
+        );
     }
+
+    // Center Battery + Date + Clock
+    let mid_x = (rect.left + rect.right) * 0.5;
+    r.draw_battery_ring(mid_x - 86.0, rect.top + 20.0, 7.2, state.battery.percent, state.battery.charging, opacity);
+    let local = crate::renderer::local_system_time_pub();
+    let date_clock = format!(
+        "{} {:02} {}   {}",
+        crate::renderer::short_weekday(local.wDayOfWeek),
+        local.wDay,
+        crate::renderer::short_month(local.wMonth),
+        crate::renderer::format_clock(&local, settings)
+    );
+    if let (Ok(cf), Ok(fgb)) = (
+        r.text_format(&settings.font_family, 11.4 * settings.text_scale, true, 0),
+        r.brush(fg, opacity),
+    ) {
+        r.draw_text(
+            &date_clock,
+            D2D_RECT_F { left: mid_x - 74.0, top: rect.top + 8.0, right: mid_x + 112.0, bottom: rect.top + 32.0 },
+            &cf,
+            &fgb,
+        );
+    }
+
+    // Top-right quick buttons: Shelf/Clipboard toggle (if on shelf), Light/Dark, Companion Avatar (opens Control Center), Close
+    if active_id == "shelf" {
+        crate::notch_pages::draw_glass_pill_btn(
+            r,
+            D2D_RECT_F { left: rect.right - 224.0, top: rect.top + 9.0, right: rect.right - 166.0, bottom: rect.top + 31.0 },
+            "Shelf",
+            HitAction::SetShelfViewClips(false),
+            !state.shelf_view_clips,
+            if !state.shelf_view_clips { Some(RgbaColor::new(0.32, 0.44, 0.96, 0.95)) } else { None },
+            fg,
+            opacity,
+        );
+        crate::notch_pages::draw_glass_pill_btn(
+            r,
+            D2D_RECT_F { left: rect.right - 162.0, top: rect.top + 9.0, right: rect.right - 96.0, bottom: rect.top + 31.0 },
+            "Clips",
+            HitAction::SetShelfViewClips(true),
+            state.shelf_view_clips,
+            if state.shelf_view_clips { Some(RgbaColor::new(0.32, 0.44, 0.96, 0.95)) } else { None },
+            fg,
+            opacity,
+        );
+    } else {
+        draw_btn(
+            r,
+            D2D_RECT_F { left: rect.right - 168.0, top: rect.top + 9.0, right: rect.right - 122.0, bottom: rect.top + 31.0 },
+            "Ask",
+            HitAction::OpenAskCommandBar,
+            false,
+            fg,
+            accent,
+            settings,
+            opacity,
+        );
+        draw_btn(
+            r,
+            D2D_RECT_F { left: rect.right - 118.0, top: rect.top + 9.0, right: rect.right - 92.0, bottom: rect.top + 31.0 },
+            if settings.notch_light_mode { "D" } else { "L" },
+            HitAction::ToggleNotchLightMode,
+            settings.notch_light_mode,
+            fg,
+            accent,
+            settings,
+            opacity,
+        );
+    }
+
+    // Companion Face Avatar Button -> opens Studio
+    let av_cx = rect.right - 74.0;
+    let av_cy = rect.top + 20.0;
+    r.hit_targets.push(HitTarget {
+        rect: D2D_RECT_F { left: av_cx - 12.0, top: av_cy - 12.0, right: av_cx + 12.0, bottom: av_cy + 12.0 },
+        action: HitAction::OpenControl,
+    });
+    r.draw_avatar_circle(av_cx, av_cy, 10.5, settings, accent, fg, opacity);
 
     draw_btn(
         r,
-        D2D_RECT_F {
-            left: rect.right - close_w - 14.0,
-            top: rect.top + 10.0,
-            right: rect.right - 14.0,
-            bottom: rect.top + 32.0,
-        },
+        D2D_RECT_F { left: rect.right - 56.0, top: rect.top + 9.0, right: rect.right - 14.0, bottom: rect.top + 31.0 },
         "Close",
         HitAction::CollapseNotch,
         false,
-        sec,
+        fg,
         accent,
         settings,
         opacity,
     );
 
+    // Subtle Side Chevron Arrows (< and >)
+    let cy = (rect.top + rect.bottom) * 0.5 + 8.0;
+    let prev_rc = D2D_RECT_F { left: rect.left + 8.0, top: cy - 13.0, right: rect.left + 26.0, bottom: cy + 13.0 };
+    let next_rc = D2D_RECT_F { left: rect.right - 26.0, top: cy - 13.0, right: rect.right - 8.0, bottom: cy + 13.0 };
+    draw_btn(r, prev_rc, "<", HitAction::PrevPage, false, fg, accent, settings, opacity * 0.92);
+    draw_btn(r, next_rc, ">", HitAction::NextPage, false, fg, accent, settings, opacity * 0.92);
+
     let body = D2D_RECT_F {
-        left: rect.left + 16.0,
-        top: rect.top + 40.0,
-        right: rect.right - 16.0,
-        bottom: rect.bottom - 12.0,
+        left: rect.left + 32.0,
+        top: rect.top + 38.0,
+        right: rect.right - 32.0,
+        bottom: rect.bottom - 22.0,
     };
 
-    match active_id {
-        "overview" => draw_overview(r, body, &tabs, state, user_data, fg, sec, accent, settings, opacity),
-        "shelf" => draw_shelf(r, body, state, user_data, fg, sec, accent, settings, opacity),
-        "clipboard" => draw_clipboard(r, body, state, user_data, fg, sec, accent, settings, opacity),
-        "focus" => draw_focus(r, body, state, user_data, fg, sec, accent, settings, opacity),
-        "system" => draw_system(r, body, state, user_data, fg, sec, accent, settings, opacity),
-        _ => {}
+    if state.show_overview_alerts {
+        draw_notification_inbox(r, body, state, user_data, fg, sec, accent, settings, opacity);
+    } else {
+        match active_id {
+            "home" => crate::notch_pages::draw_home_page(r, body, state, user_data, fg, sec, accent, settings, opacity),
+            "music" => crate::notch_pages::draw_music_page(r, body, state, fg, sec, accent, settings, opacity, time_sec),
+            "focus" => crate::notch_pages::draw_focus_page(r, body, state, fg, sec, settings, opacity),
+            "water" => crate::notch_pages::draw_water_page(r, body, user_data, fg, sec, settings, opacity),
+            "shelf" => {
+                if state.shelf_view_clips {
+                    draw_clipboard(r, body, state, user_data, fg, sec, accent, settings, opacity);
+                } else {
+                    draw_shelf(r, body, state, user_data, fg, sec, accent, settings, opacity);
+                }
+            }
+            "clipboard" => draw_clipboard(r, body, state, user_data, fg, sec, accent, settings, opacity),
+            "transfer" => crate::notch_pages::draw_transfer_page(r, body, state, fg, sec, accent, settings, opacity),
+            "tasks" => draw_tasks_view(r, body, state, user_data, fg, sec, accent, settings, opacity),
+            "calendar" => crate::notch_pages::draw_calendar_page(r, body, user_data, fg, sec, settings, opacity),
+            "weather" => crate::notch_pages::draw_weather_page(r, body, fg, sec, settings, opacity),
+            "prayer" => draw_prayer(r, body, fg, sec, accent, settings, opacity),
+            "finance" => crate::notch_pages::draw_finance_page(r, body, state, user_data, fg, sec, settings, opacity),
+            "control" => draw_system(r, body, state, user_data, fg, sec, accent, settings, opacity),
+            "tools" => draw_tools_and_sites(r, body, state, user_data, fg, sec, accent, settings, opacity),
+            _ => crate::notch_pages::draw_home_page(r, body, state, user_data, fg, sec, accent, settings, opacity),
+        }
+    }
+
+    // Bottom Pill-Dot Pagination Indicator (clickable!)
+    let total_dots = tabs.len();
+    let total_dot_w = 22.0 + (total_dots.saturating_sub(1) as f32) * 11.0;
+    let mut dx = mid_x - total_dot_w * 0.5;
+    let dy = rect.bottom - 12.0;
+    for i in 0..total_dots {
+        let w = if i == idx { 20.0 } else { 5.5 };
+        let h = 5.5;
+        let drc = D2D_RECT_F { left: dx, top: dy - 2.0, right: dx + w, bottom: dy + h - 2.0 };
+        r.hit_targets.push(HitTarget {
+            rect: D2D_RECT_F { left: dx - 2.0, top: dy - 6.0, right: dx + w + 2.0, bottom: dy + h + 4.0 },
+            action: HitAction::SelectTab(i),
+        });
+        if let Ok(br) = r.brush(if i == idx { fg } else { sec }, if i == idx { 0.96 * opacity } else { 0.35 * opacity }) {
+            r.render_target.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT { rect: drc, radiusX: 2.75, radiusY: 2.75 },
+                &br,
+            );
+        }
+        dx += w + 5.5;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_tasks_view(
+    r: &mut IslandRenderer,
+    body: D2D_RECT_F,
+    state: &SharedState,
+    user_data: &LumoraUserData,
+    fg: RgbaColor,
+    sec: RgbaColor,
+    accent: RgbaColor,
+    settings: &Settings,
+    opacity: f32,
+) {
+    let done = user_data.notes.iter().filter(|n| n.done).count();
+    let total = user_data.notes.len();
+    if let (Ok(hf), Ok(sf), Ok(fgb), Ok(secb)) = (
+        r.text_format(&settings.font_family, 13.0, true, 0),
+        r.text_format(&settings.font_family, 10.6, false, 0),
+        r.brush(fg, opacity),
+        r.brush(sec, opacity),
+    ) {
+        r.draw_text(&format!("{done}/{total} Tasks done"), D2D_RECT_F { left: body.left, top: body.top, right: body.left + 160.0, bottom: body.top + 24.0 }, &hf, &fgb);
+        if total == 0 {
+            r.draw_text("No tasks yet. Add tasks in Control Center -> Lumora Notch -> Focus & Shelf.", D2D_RECT_F { left: body.left, top: body.top + 38.0, right: body.right, bottom: body.top + 70.0 }, &sf, &secb);
+        } else {
+            let skip = state.focus_scroll.min(total.saturating_sub(1));
+            for (i, n) in user_data.notes.iter().skip(skip).take(4).enumerate() {
+                let ry = body.top + 30.0 + (i as f32) * 30.0;
+                let row = D2D_RECT_F { left: body.left, top: ry, right: body.right - 74.0, bottom: ry + 26.0 };
+                r.hit_targets.push(HitTarget { rect: row, action: HitAction::ToggleNote(n.id) });
+                if let Ok(bg) = r.brush(fg, 0.06 * opacity) {
+                    r.render_target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row, radiusX: 8.0, radiusY: 8.0 }, &bg);
+                }
+                let mark = if n.done { "[x]" } else { "[ ]" };
+                r.draw_text(&format!("{mark}  {}", n.text), D2D_RECT_F { left: row.left + 10.0, right: row.right - 8.0, ..row }, &sf, if n.done { &secb } else { &fgb });
+                draw_btn(r, D2D_RECT_F { left: body.right - 68.0, top: ry, right: body.right, bottom: ry + 26.0 }, "Focus", HitAction::TimerPreset(state.focus_blocks_mins * 60), false, fg, accent, settings, opacity);
+            }
+        }
     }
 }
 
@@ -141,20 +278,40 @@ unsafe fn draw_btn(
     action: HitAction,
     active: bool,
     fg: RgbaColor,
-    accent: RgbaColor,
+    _accent: RgbaColor,
     settings: &Settings,
     opacity: f32,
 ) {
     r.hit_targets.push(HitTarget { rect: rc, action });
+    let bg_col = if active {
+        if fg.r > 0.5 {
+            RgbaColor::new(0.96, 0.98, 1.0, 0.92)
+        } else {
+            RgbaColor::new(0.10, 0.12, 0.16, 0.88)
+        }
+    } else {
+        RgbaColor::new(fg.r, fg.g, fg.b, 0.11)
+    };
+    let bd_col = RgbaColor::new(fg.r, fg.g, fg.b, if active { 0.35 } else { 0.18 });
+    let txt_col = if active {
+        if fg.r > 0.5 {
+            RgbaColor::new(0.05, 0.07, 0.11, 1.0)
+        } else {
+            RgbaColor::new(0.98, 0.99, 1.0, 1.0)
+        }
+    } else {
+        fg
+    };
+    let rad = ((rc.bottom - rc.top) * 0.46).min(11.0);
     if let (Ok(bg), Ok(bd), Ok(fmt), Ok(tbr)) = (
-        r.brush(accent, if active { 0.28 * opacity } else { 0.14 * opacity }),
-        r.brush(accent, if active { 0.72 * opacity } else { 0.38 * opacity }),
-        r.text_format(&settings.font_family, 10.5, true, 1),
-        r.brush(fg, opacity),
+        r.brush(bg_col, opacity),
+        r.brush(bd_col, opacity),
+        r.text_format(&settings.font_family, 10.3, true, 1),
+        r.brush(txt_col, opacity),
     ) {
-        let rr = D2D1_ROUNDED_RECT { rect: rc, radiusX: 7.0, radiusY: 7.0 };
+        let rr = D2D1_ROUNDED_RECT { rect: rc, radiusX: rad, radiusY: rad };
         r.render_target.FillRoundedRectangle(&rr, &bg);
-        r.render_target.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+        r.render_target.DrawRoundedRectangle(&rr, &bd, 0.85, None);
         r.draw_text(label, rc, &fmt, &tbr);
     }
 }
@@ -185,12 +342,12 @@ unsafe fn draw_overview(
         bottom: body.top + 42.0,
     };
     if let (Ok(bg), Ok(bd)) = (
-        r.brush(accent, 0.11 * opacity),
-        r.brush(accent, 0.28 * opacity),
+        r.brush(fg, 0.08 * opacity),
+        r.brush(fg, 0.15 * opacity),
     ) {
-        let rr = D2D1_ROUNDED_RECT { rect: strip, radiusX: 10.0, radiusY: 10.0 };
+        let rr = D2D1_ROUNDED_RECT { rect: strip, radiusX: 12.0, radiusY: 12.0 };
         r.render_target.FillRoundedRectangle(&rr, &bg);
-        r.render_target.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+        r.render_target.DrawRoundedRectangle(&rr, &bd, 0.85, None);
     }
 
     r.draw_avatar_circle(
@@ -204,7 +361,7 @@ unsafe fn draw_overview(
     );
 
     if let (Ok(fmt), Ok(fg_br)) = (
-        r.text_format(&settings.font_family, 14.5 * settings.text_scale, true, 1),
+        r.text_format(&settings.font_family, 14.0 * settings.text_scale, true, 0),
         r.brush(fg, opacity),
     ) {
         r.draw_text(
@@ -212,7 +369,7 @@ unsafe fn draw_overview(
             D2D_RECT_F {
                 left: strip.left + 44.0,
                 top: strip.top,
-                right: strip.right - 188.0,
+                right: strip.right - 252.0,
                 bottom: strip.bottom,
             },
             &fmt,
@@ -220,10 +377,29 @@ unsafe fn draw_overview(
         );
     }
 
+    let mic_lbl = if state.mic_muted {
+        "Mic Muted"
+    } else if state.privacy.mic_active {
+        "Mic Live"
+    } else {
+        "Mic Mute"
+    };
+    draw_btn(
+        r,
+        D2D_RECT_F { left: strip.right - 248.0, top: strip.top + 8.0, right: strip.right - 184.0, bottom: strip.bottom - 8.0 },
+        mic_lbl,
+        HitAction::ToggleMicMute,
+        state.mic_muted || state.privacy.mic_active,
+        fg,
+        accent,
+        settings,
+        opacity,
+    );
+
     let alert_lbl = format!("Alerts ({})", user_data.notifications.len());
     draw_btn(
         r,
-        D2D_RECT_F { left: strip.right - 182.0, top: strip.top + 8.0, right: strip.right - 110.0, bottom: strip.bottom - 8.0 },
+        D2D_RECT_F { left: strip.right - 178.0, top: strip.top + 8.0, right: strip.right - 108.0, bottom: strip.bottom - 8.0 },
         &alert_lbl,
         HitAction::ToggleOverviewAlerts,
         !user_data.notifications.is_empty(),
@@ -235,8 +411,8 @@ unsafe fn draw_overview(
 
     draw_btn(
         r,
-        D2D_RECT_F { left: strip.right - 104.0, top: strip.top + 8.0, right: strip.right - 8.0, bottom: strip.bottom - 8.0 },
-        "Control Center",
+        D2D_RECT_F { left: strip.right - 102.0, top: strip.top + 8.0, right: strip.right - 8.0, bottom: strip.bottom - 8.0 },
+        "Lumora Studio",
         HitAction::OpenControl,
         false,
         fg,
@@ -507,6 +683,23 @@ unsafe fn draw_shelf(
     settings: &Settings,
     opacity: f32,
 ) {
+    if let Some((ref url, size, ref mods)) = state.active_beam_qr {
+        let mat = lumora_core::qr::QrMatrix { size, modules: mods.clone() };
+        crate::glass::draw_qr_matrix(&r.render_target, D2D_RECT_F { left: body.left, top: body.top + 6.0, right: body.left + 132.0, bottom: body.top + 138.0 }, &mat, true);
+        if let (Ok(hf), Ok(sf), Ok(fgb), Ok(accb)) = (
+            r.text_format(&settings.font_family, 13.0, true, 0),
+            r.text_format(&settings.font_family, 10.6, false, 0),
+            r.brush(fg, opacity),
+            r.brush(accent, opacity),
+        ) {
+            r.draw_text("Beam to Your Phone (Same Wi-Fi)", D2D_RECT_F { left: body.left + 148.0, top: body.top + 10.0, right: body.right, bottom: body.top + 34.0 }, &hf, &fgb);
+            r.draw_text(url, D2D_RECT_F { left: body.left + 148.0, top: body.top + 38.0, right: body.right, bottom: body.top + 64.0 }, &sf, &accb);
+            r.draw_text("Scan the QR code on iOS/Android camera to download cleanly.", D2D_RECT_F { left: body.left + 148.0, top: body.top + 66.0, right: body.right, bottom: body.top + 96.0 }, &sf, &fgb);
+        }
+        draw_btn(r, D2D_RECT_F { left: body.left + 148.0, top: body.top + 104.0, right: body.left + 262.0, bottom: body.top + 132.0 }, "Back to Shelf", HitAction::CloseBeamQr, true, fg, accent, settings, opacity);
+        return;
+    }
+
     draw_btn(
         r,
         D2D_RECT_F { left: body.left, top: body.top, right: body.left + 58.0, bottom: body.top + 25.0 },
@@ -602,7 +795,7 @@ unsafe fn draw_shelf(
     let skip = state.shelf_scroll.min(items.len().saturating_sub(1));
     for (row, (orig_idx, item)) in items.iter().skip(skip).take(4).enumerate() {
         let ry = body.top + 32.0 + (row as f32) * 32.0;
-        let row_rc = D2D_RECT_F { left: body.left, top: ry, right: body.right - 68.0, bottom: ry + 28.0 };
+        let row_rc = D2D_RECT_F { left: body.left, top: ry, right: body.right - 166.0, bottom: ry + 28.0 };
         r.hit_targets.push(HitTarget {
             rect: row_rc,
             action: HitAction::OpenShelfItem(*orig_idx),
@@ -617,13 +810,15 @@ unsafe fn draw_shelf(
                 &bg,
             );
             let kb = (item.size_bytes / 1024).max(1);
-            let txt = format!("{}  ({} KB - Open)", item.name, kb);
+            let txt = format!("{}  ({} KB)", item.name, kb);
             r.draw_text(&txt, D2D_RECT_F { left: row_rc.left + 8.0, right: row_rc.right - 8.0, ..row_rc }, &fmt, &fgb);
         }
+        draw_btn(r, D2D_RECT_F { left: body.right - 162.0, top: ry, right: body.right - 114.0, bottom: ry + 28.0 }, "Look", HitAction::QuickLookShelf(*orig_idx), false, fg, accent, settings, opacity);
+        draw_btn(r, D2D_RECT_F { left: body.right - 110.0, top: ry, right: body.right - 66.0, bottom: ry + 28.0 }, "Beam", HitAction::BeamShelfQr(*orig_idx), true, fg, accent, settings, opacity);
         draw_btn(
             r,
             D2D_RECT_F { left: body.right - 62.0, top: ry, right: body.right, bottom: ry + 28.0 },
-            "Remove",
+            "Del",
             HitAction::RemoveShelfItem(*orig_idx),
             false,
             fg,
@@ -656,18 +851,26 @@ unsafe fn draw_clipboard(
         return;
     }
 
-    if let (Ok(tf), Ok(fgb)) = (
-        r.text_format(&settings.font_family, 11.2, true, 0),
-        r.brush(fg, opacity),
-    ) {
-        let lbl = format!("History ({})", user_data.clipboard_items.len());
-        r.draw_text(&lbl, D2D_RECT_F { left: body.left, top: body.top, right: body.left + 96.0, bottom: body.top + 25.0 }, &tf, &fgb);
+    let filters = ["All", "Link", "Colors", "Code", "Text"];
+    for (fi, &fl) in filters.iter().enumerate() {
+        let bx = body.left + (fi as f32) * 52.0;
+        draw_btn(
+            r,
+            D2D_RECT_F { left: bx, top: body.top, right: bx + 48.0, bottom: body.top + 24.0 },
+            fl,
+            HitAction::SetClipFilter(fi as u8),
+            state.clip_filter == fi as u8,
+            fg,
+            accent,
+            settings,
+            opacity,
+        );
     }
 
-    let inc_lbl = if state.clipboard_include_pinned { "[x] Inc Pinned" } else { "[ ] Inc Pinned" };
+    let inc_lbl = if state.clipboard_include_pinned { "[x] Pin" } else { "[ ] Pin" };
     draw_btn(
         r,
-        D2D_RECT_F { left: body.right - 228.0, top: body.top, right: body.right - 134.0, bottom: body.top + 25.0 },
+        D2D_RECT_F { left: body.right - 178.0, top: body.top, right: body.right - 114.0, bottom: body.top + 24.0 },
         inc_lbl,
         HitAction::ToggleClearIncludePinned,
         state.clipboard_include_pinned,
@@ -678,7 +881,7 @@ unsafe fn draw_clipboard(
     );
     draw_btn(
         r,
-        D2D_RECT_F { left: body.right - 128.0, top: body.top, right: body.right - 72.0, bottom: body.top + 25.0 },
+        D2D_RECT_F { left: body.right - 110.0, top: body.top, right: body.right - 64.0, bottom: body.top + 24.0 },
         "Clear",
         HitAction::ClearClipboard,
         false,
@@ -689,7 +892,7 @@ unsafe fn draw_clipboard(
     );
     draw_btn(
         r,
-        D2D_RECT_F { left: body.right - 66.0, top: body.top, right: body.right - 36.0, bottom: body.top + 25.0 },
+        D2D_RECT_F { left: body.right - 60.0, top: body.top, right: body.right - 32.0, bottom: body.top + 24.0 },
         "Up",
         HitAction::ScrollList(-1),
         false,
@@ -700,7 +903,7 @@ unsafe fn draw_clipboard(
     );
     draw_btn(
         r,
-        D2D_RECT_F { left: body.right - 32.0, top: body.top, right: body.right, bottom: body.top + 25.0 },
+        D2D_RECT_F { left: body.right - 28.0, top: body.top, right: body.right, bottom: body.top + 24.0 },
         "Dn",
         HitAction::ScrollList(1),
         false,
@@ -710,19 +913,31 @@ unsafe fn draw_clipboard(
         opacity,
     );
 
-    if user_data.clipboard_items.is_empty() {
+    let filtered_clips: Vec<&lumora_core::ClipboardItem> = user_data
+        .clipboard_items
+        .iter()
+        .filter(|it| match state.clip_filter {
+            1 => it.kind.eq_ignore_ascii_case("Link") || it.text.contains("http"),
+            2 => it.text.trim().starts_with('#') && (it.text.trim().len() == 7 || it.text.trim().len() == 9),
+            3 => it.text.contains('{') || it.text.contains("fn ") || it.text.contains("const "),
+            4 => it.kind.eq_ignore_ascii_case("Text"),
+            _ => true,
+        })
+        .collect();
+
+    if filtered_clips.is_empty() {
         if let (Ok(fmt), Ok(secb)) = (
             r.text_format(&settings.font_family, 12.0, false, 1),
             r.brush(sec, opacity),
         ) {
-            r.draw_text("Copied text, links, and images appear here", D2D_RECT_F { left: body.left, top: body.top + 32.0, right: body.right, bottom: body.bottom }, &fmt, &secb);
+            r.draw_text("Copied text, links, #hex colors, and code snippets appear here", D2D_RECT_F { left: body.left, top: body.top + 32.0, right: body.right, bottom: body.bottom }, &fmt, &secb);
         }
         return;
     }
 
-    let total = user_data.clipboard_items.len();
+    let total = filtered_clips.len();
     let skip = state.clip_scroll.min(total.saturating_sub(1));
-    for (row, item) in user_data.clipboard_items.iter().skip(skip).take(3).enumerate() {
+    for (row, item) in filtered_clips.iter().skip(skip).take(3).enumerate() {
         let ry = body.top + 32.0 + (row as f32) * 43.0;
         let row_rc = D2D_RECT_F { left: body.left, top: ry, right: body.right - 106.0, bottom: ry + 39.0 };
         r.hit_targets.push(HitTarget {
@@ -871,11 +1086,34 @@ unsafe fn draw_focus(
             let cal_txt = if let Some(ev) = user_data.calendar_events.first() {
                 format!("Cal: {} · {}", ev.time_label, ev.summary)
             } else {
-                "Cal: Sync .ics in Hub".to_string()
+                "Cal: Sync .ics in Studio".to_string()
             };
-            r.draw_text(&cal_txt, D2D_RECT_F { left: body.left, top: upcoming_y + 22.0, right: body.left + left_w, bottom: upcoming_y + 42.0 }, &rf, &fgb);
+            r.draw_text(&cal_txt, D2D_RECT_F { left: body.left, top: upcoming_y + 20.0, right: body.left + left_w, bottom: upcoming_y + 38.0 }, &rf, &fgb);
         }
     }
+    // Day Timeline 24h bar + Keep-Awake button at bottom left
+    let tl_y = body.bottom - 26.0;
+    let max_h = user_data.screen_time.hourly_seconds.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let bar_w = ((left_w - 82.0) / 24.0).max(3.0);
+    for (hr, &secs) in user_data.screen_time.hourly_seconds.iter().take(24).enumerate() {
+        let ratio = (secs as f32 / max_h).clamp(0.08, 1.0);
+        let bh = if secs == 0 { 2.0 } else { 4.0 + ratio * 16.0 };
+        let bx = body.left + (hr as f32) * bar_w;
+        if let Ok(br) = r.brush(if secs > 0 { accent } else { sec }, if secs > 0 { 0.85 * opacity } else { 0.25 * opacity }) {
+            r.render_target.FillRectangle(&D2D_RECT_F { left: bx, top: tl_y + (20.0 - bh), right: bx + bar_w - 1.5, bottom: tl_y + 20.0 }, &br);
+        }
+    }
+    draw_btn(
+        r,
+        D2D_RECT_F { left: body.left + left_w - 76.0, top: tl_y - 2.0, right: body.left + left_w, bottom: tl_y + 22.0 },
+        if state.keep_awake { "Awake ON" } else { "Coffee" },
+        HitAction::ToggleKeepAwake,
+        state.keep_awake,
+        fg,
+        accent,
+        settings,
+        opacity,
+    );
 
     // Checklist / Notes column on right (scrollable)
     let rx = body.left + left_w + 14.0;
@@ -1113,6 +1351,112 @@ unsafe fn draw_system(
         if state.bluetooth.connected {
             let bt = format!("BT: {} ({}%)", state.bluetooth.device_name, state.bluetooth.battery_percent.unwrap_or(100));
             r.draw_text(&bt, D2D_RECT_F { left: rx, top: body.top + 88.0 + top_offset, right: body.right, bottom: body.bottom }, &sf, &secb);
+        }
+    }
+    draw_btn(r, D2D_RECT_F { left: body.left, top: body.bottom - 26.0, right: body.left + 76.0, bottom: body.bottom - 2.0 }, if state.mic_muted { "Unmute" } else { "Mic Mute" }, HitAction::ToggleMicMute, state.mic_muted, fg, accent, settings, opacity);
+    draw_btn(r, D2D_RECT_F { left: body.left + 80.0, top: body.bottom - 26.0, right: body.left + 148.0, bottom: body.bottom - 2.0 }, "Theme", HitAction::ToggleWindowsTheme, false, fg, accent, settings, opacity);
+    draw_btn(r, D2D_RECT_F { left: body.left + 152.0, top: body.bottom - 26.0, right: body.left + 236.0, bottom: body.bottom - 2.0 }, "Save Layout", HitAction::SaveWindowLayoutNow, false, fg, accent, settings, opacity);
+    if !user_data.window_layouts.is_empty() {
+        draw_btn(r, D2D_RECT_F { left: body.left + 240.0, top: body.bottom - 26.0, right: body.left + left_w, bottom: body.bottom - 2.0 }, "Restore", HitAction::RestoreWindowLayout(0), true, fg, accent, settings, opacity);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_tools_and_sites(
+    r: &mut IslandRenderer,
+    body: D2D_RECT_F,
+    _state: &SharedState,
+    user_data: &LumoraUserData,
+    fg: RgbaColor,
+    sec: RgbaColor,
+    accent: RgbaColor,
+    settings: &Settings,
+    opacity: f32,
+) {
+    if let (Ok(hf), Ok(sb)) = (r.text_format(&settings.font_family, 10.6, true, 0), r.brush(sec, opacity)) {
+        r.draw_text("CAPTURE, PRO TOOLS & DESKTOP SUITE", D2D_RECT_F { left: body.left, top: body.top, right: body.right, bottom: body.top + 18.0 }, &hf, &sb);
+        r.draw_text("PINNED WEB SITES & LAUNCHPAD", D2D_RECT_F { left: body.left, top: body.top + 96.0, right: body.right, bottom: body.top + 114.0 }, &hf, &sb);
+    }
+
+    let pro: &[(&str, u8)] = &[
+        ("Screen OCR", 0),
+        ("Color Pick", 1),
+        ("QR Studio", 3),
+        ("Voice Memo", 4),
+        ("Full Shot", 5),
+        ("Area Snip", 6),
+        ("Launchpad", 7),
+        ("Tile Grid", 8),
+    ];
+    let bw = (body.right - body.left - 18.0) / 4.0;
+    for (i, &(lbl, cmd)) in pro.iter().enumerate() {
+        let row = i / 4;
+        let col = i % 4;
+        let x = body.left + (col as f32) * (bw + 6.0);
+        let y = body.top + 22.0 + (row as f32) * 32.0;
+        let active = cmd == 4 && crate::desktop_tools::is_voice_recording();
+        draw_btn(r, D2D_RECT_F { left: x, top: y, right: x + bw, bottom: y + 26.0 }, lbl, HitAction::RunDesktopTool(cmd), active, fg, accent, settings, opacity);
+    }
+
+    let sw = (body.right - body.left - 18.0) / 4.0;
+    for (i, site) in user_data.pinned_sites.iter().take(4).enumerate() {
+        let x = body.left + (i as f32) * (sw + 6.0);
+        let y = body.top + 118.0;
+        draw_btn(r, D2D_RECT_F { left: x, top: y, right: x + sw, bottom: y + 26.0 }, &site.name, HitAction::LaunchWebSite(i), false, fg, accent, settings, opacity);
+    }
+    draw_btn(r, D2D_RECT_F { left: body.left, top: body.bottom - 24.0, right: body.left + 152.0, bottom: body.bottom - 2.0 }, "Shuffle 4K Wallpaper", HitAction::ShuffleWallpaper, false, fg, accent, settings, opacity);
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_prayer(
+    r: &mut IslandRenderer,
+    body: D2D_RECT_F,
+    fg: RgbaColor,
+    sec: RgbaColor,
+    accent: RgbaColor,
+    settings: &Settings,
+    opacity: f32,
+) {
+    let now_u = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let tz_s = lumora_core::reminders::local_tz_offset_secs();
+    let p = lumora_core::prayer::compute_prayer_times(
+        &settings.prayer_city,
+        settings.prayer_lat,
+        settings.prayer_lon,
+        settings.prayer_tz_hours,
+        now_u,
+        tz_s,
+    );
+    if let (Ok(hf), Ok(nf), Ok(fgb), Ok(accb), Ok(secb)) = (
+        r.text_format(&settings.font_family, 13.0, true, 0),
+        r.text_format(&settings.font_family, 11.0, false, 1),
+        r.brush(fg, opacity),
+        r.brush(accent, opacity),
+        r.brush(sec, opacity),
+    ) {
+        r.draw_text(&format!("{} · Next: {} {}", p.city, p.next_name, p.next_countdown), D2D_RECT_F { left: body.left, top: body.top + 4.0, right: body.right, bottom: body.top + 28.0 }, &hf, &accb);
+
+        // Solar Horizon Sun Arc bar
+        let arc_y = body.top + 48.0;
+        if let Ok(line_br) = r.brush(sec, 0.35 * opacity) {
+            r.render_target.DrawLine(D2D_POINT_2F { x: body.left + 12.0, y: arc_y }, D2D_POINT_2F { x: body.right - 12.0, y: arc_y }, &line_br, 1.5, None);
+        }
+        let sun_x = body.left + 12.0 + (body.right - body.left - 24.0) * p.sun_progress;
+        r.render_target.FillEllipse(&windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE { point: D2D_POINT_2F { x: sun_x, y: arc_y - 6.0 * (p.sun_progress * std::f32::consts::PI).sin() }, radiusX: 5.5, radiusY: 5.5 }, &accb);
+
+        let cols = [
+            ("Fajr", p.fajr),
+            ("Sunrise", p.sunrise),
+            ("Dhuhr", p.dhuhr),
+            ("Asr", p.asr),
+            ("Maghrib", p.maghrib),
+            ("Isha", p.isha),
+        ];
+        let cw = (body.right - body.left) / 6.0;
+        for (i, (nm, tm)) in cols.iter().enumerate() {
+            let x = body.left + (i as f32) * cw;
+            r.draw_text(nm, D2D_RECT_F { left: x, top: body.top + 70.0, right: x + cw, bottom: body.top + 92.0 }, &nf, &secb);
+            r.draw_text(tm, D2D_RECT_F { left: x, top: body.top + 94.0, right: x + cw, bottom: body.top + 118.0 }, &nf, &fgb);
         }
     }
 }
