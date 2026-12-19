@@ -1407,10 +1407,16 @@ unsafe fn draw_tools_and_sites(
     }
 
     let sw = (body.right - body.left - 18.0) / 4.0;
-    for (i, site) in user_data.pinned_sites.iter().take(4).enumerate() {
-        let x = body.left + (i as f32) * (sw + 6.0);
-        let y = body.top + 118.0;
-        draw_btn(r, D2D_RECT_F { left: x, top: y, right: x + sw, bottom: y + 26.0 }, &site.name, HitAction::LaunchWebSite(i), false, fg, accent, settings, opacity);
+    if user_data.pinned_sites.is_empty() {
+        if let (Ok(sf), Ok(sb)) = (r.text_format(&settings.font_family, 10.6, false, 0), r.brush(sec, opacity)) {
+            r.draw_text("No pinned sites yet - add sites in Control Center -> Alerts, Tray & Tools", D2D_RECT_F { left: body.left, top: body.top + 120.0, right: body.right, bottom: body.top + 144.0 }, &sf, &sb);
+        }
+    } else {
+        for (i, site) in user_data.pinned_sites.iter().take(4).enumerate() {
+            let x = body.left + (i as f32) * (sw + 6.0);
+            let y = body.top + 118.0;
+            draw_btn(r, D2D_RECT_F { left: x, top: y, right: x + sw, bottom: y + 26.0 }, &site.name, HitAction::LaunchWebSite(i), false, fg, accent, settings, opacity);
+        }
     }
     draw_btn(r, D2D_RECT_F { left: body.left, top: body.bottom - 24.0, right: body.left + 152.0, bottom: body.bottom - 2.0 }, "Shuffle 4K Wallpaper", HitAction::ShuffleWallpaper, false, fg, accent, settings, opacity);
 }
@@ -1425,6 +1431,18 @@ unsafe fn draw_prayer(
     settings: &Settings,
     opacity: f32,
 ) {
+    if settings.prayer_city.trim().is_empty() {
+        if let (Ok(hf), Ok(nf), Ok(fgb), Ok(secb)) = (
+            r.text_format(&settings.font_family, 13.0, true, 1),
+            r.text_format(&settings.font_family, 10.8, false, 1),
+            r.brush(fg, opacity),
+            r.brush(sec, opacity),
+        ) {
+            r.draw_text("No Worship City Configured", D2D_RECT_F { left: body.left, top: body.top + 32.0, right: body.right, bottom: body.top + 56.0 }, &hf, &fgb);
+            r.draw_text("Open Control Center -> Notch Studio -> Focus, Finance & World to select a city.", D2D_RECT_F { left: body.left, top: body.top + 60.0, right: body.right, bottom: body.top + 88.0 }, &nf, &secb);
+        }
+        return;
+    }
     let now_u = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let tz_s = lumora_core::reminders::local_tz_offset_secs();
     let p = lumora_core::prayer::compute_prayer_times(

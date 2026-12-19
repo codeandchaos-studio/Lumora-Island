@@ -193,4 +193,48 @@ mod tests {
         assert!(widgets::find_widget("companion-faces").is_some());
         assert!(widgets::find_widget("microphone").is_some());
     }
+
+    #[test]
+    fn defaults_and_sanitization_have_zero_dummy_data() {
+        let d = LumoraUserData::default();
+        assert!(d.finance.entries.is_empty());
+        assert_eq!(d.finance.monthly_budget, 0.0);
+        assert_eq!(d.water_log.ml, 0);
+        assert!(d.pinned_sites.is_empty());
+        assert!(d.settings.weather_city.is_empty());
+        assert!(d.settings.prayer_city.is_empty());
+
+        // Legacy seed data is purged cleanly on sanitize
+        let mut legacy = LumoraUserData::default();
+        legacy.water_log.ml = 1200;
+        legacy.finance.monthly_budget = 2500.0;
+        legacy.finance.entries.push(FinanceEntry {
+            id: 1,
+            is_income: true,
+            amount: 3200.0,
+            category: "Salary".to_string(),
+            account: "Main space".to_string(),
+            note: "Monthly deposit".to_string(),
+            date_label: "Dec 15".to_string(),
+            timestamp_unix: 0,
+        });
+        legacy.finance.entries.push(FinanceEntry {
+            id: 2,
+            is_income: false,
+            amount: 14.50,
+            category: "Coffee".to_string(),
+            account: "Main space".to_string(),
+            note: "Espresso & pastry".to_string(),
+            date_label: "Today".to_string(),
+            timestamp_unix: 0,
+        });
+        legacy.settings.prayer_enabled = false;
+        legacy.settings.prayer_city = "London".to_string();
+        legacy.settings.prayer_lat = 51.5074;
+        let clean = legacy.sanitized();
+        assert!(clean.finance.entries.is_empty());
+        assert_eq!(clean.finance.monthly_budget, 0.0);
+        assert_eq!(clean.water_log.ml, 0);
+        assert!(clean.settings.prayer_city.is_empty());
+    }
 }

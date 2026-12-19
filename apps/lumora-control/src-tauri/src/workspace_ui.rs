@@ -135,15 +135,20 @@ pub unsafe fn draw_workspace_tab(
     let total_kb: u64 = shelf.iter().map(|f| f.size_bytes / 1024).sum();
     ui.draw_card(c_shelf, &format!("File Shelf ({} files - {} KB saved)", shelf.len(), total_kb));
 
-    let add_f_rc = D2D_RECT_F { left: cx + cw - 234.0, top: y + 12.0, right: cx + cw - 130.0, bottom: y + 38.0 };
+    let add_f_rc = D2D_RECT_F { left: cx + cw - 318.0, top: y + 12.0, right: cx + cw - 216.0, bottom: y + 38.0 };
     let h_af = st.hovered_idx == Some(st.hits.len());
     st.hits.push(HitBox { rect: add_f_rc, action: Action::AddControlShelfFile });
     ui.draw_btn(add_f_rc, "Add File...", true, h_af);
 
-    let fld_rc = D2D_RECT_F { left: cx + cw - 122.0, top: y + 12.0, right: cx + cw - 18.0, bottom: y + 38.0 };
+    let fld_rc = D2D_RECT_F { left: cx + cw - 208.0, top: y + 12.0, right: cx + cw - 102.0, bottom: y + 38.0 };
     let h_fl = st.hovered_idx == Some(st.hits.len());
     st.hits.push(HitBox { rect: fld_rc, action: Action::OpenShelfFolder });
     ui.draw_btn(fld_rc, "Open Folder", false, h_fl);
+
+    let clr_s_rc = D2D_RECT_F { left: cx + cw - 94.0, top: y + 12.0, right: cx + cw - 18.0, bottom: y + 38.0 };
+    let h_cs = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: clr_s_rc, action: Action::ClearControlShelf });
+    ui.draw_btn(clr_s_rc, "Clear", false, h_cs);
 
     if shelf.is_empty() {
         ui.draw_text("Segoe UI Variable Text", "Drag files to the top bezel or click Add File above.", D2D_RECT_F { left: cx + 18.0, top: y + 54.0, right: cx + cw - 18.0, bottom: y + 86.0 }, 12.0, 0, 0, c(0x98989D, 1.0));
@@ -264,38 +269,69 @@ pub unsafe fn draw_workspace_tab(
     // 6. Private Calendar (.ics Feed) Card
     let events = st.user_data.calendar_events.clone();
     let vis_ev = events.len().min(4);
-    let cal_h = 166.0 + (vis_ev.max(1) as f32) * 34.0;
+    let cal_h = 208.0 + (vis_ev.max(1) as f32) * 34.0;
     let c_cal = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + cal_h };
-    ui.draw_card(c_cal, "Private Calendar (.ics Feed)");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Enable .ics Calendar Agenda", "Fetch upcoming events directly from a local read-only .ics URL", st.settings.calendar_enabled, "calendar_enabled");
+    ui.draw_card(c_cal, "Calendar Events & Private .ics Feed");
+    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Enable Calendar Agenda", "Add manual events below or sync a read-only .ics URL", st.settings.calendar_enabled, "calendar_enabled");
 
-    let ics_rc = D2D_RECT_F { left: cx + 18.0, top: y + 90.0, right: cx + cw - 150.0, bottom: y + 124.0 };
+    // Manual Event Add Row
+    let et_rc = D2D_RECT_F { left: cx + 18.0, top: y + 88.0, right: cx + cw - 350.0, bottom: y + 122.0 };
+    draw_input_box(
+        ui,
+        st,
+        et_rc,
+        st.editing == EditingField::CalTitle,
+        &st.cal_title_draft.clone(),
+        "Add manual event (e.g. Design Review)",
+        Action::FocusCalTitleInput,
+    );
+    let tm_rc = D2D_RECT_F { left: cx + cw - 340.0, top: y + 88.0, right: cx + cw - 208.0, bottom: y + 122.0 };
+    draw_input_box(
+        ui,
+        st,
+        tm_rc,
+        st.editing == EditingField::CalTime,
+        &st.cal_time_draft.clone(),
+        "Time (e.g. 3:30 PM)",
+        Action::FocusCalTimeInput,
+    );
+    let add_ev_rc = D2D_RECT_F { left: cx + cw - 198.0, top: y + 88.0, right: cx + cw - 98.0, bottom: y + 122.0 };
+    let h_aev = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: add_ev_rc, action: Action::AddControlCalEvent });
+    ui.draw_btn(add_ev_rc, "Add Event", true, h_aev);
+
+    let clr_ev_rc = D2D_RECT_F { left: cx + cw - 90.0, top: y + 88.0, right: cx + cw - 18.0, bottom: y + 122.0 };
+    let h_cev = st.hovered_idx == Some(st.hits.len());
+    st.hits.push(HitBox { rect: clr_ev_rc, action: Action::ClearControlCalEvents });
+    ui.draw_btn(clr_ev_rc, "Clear", false, h_cev);
+
+    let ics_rc = D2D_RECT_F { left: cx + 18.0, top: y + 132.0, right: cx + cw - 150.0, bottom: y + 166.0 };
     draw_input_box(
         ui,
         st,
         ics_rc,
         st.editing == EditingField::CalendarUrl,
         &st.ics_draft.clone(),
-        "https://calendar.google.com/calendar/ical/.../basic.ics",
+        "Optional .ics URL: https://calendar.google.com/calendar/ical/.../basic.ics",
         Action::FocusCalendarUrlInput,
     );
-    let sync_rc = D2D_RECT_F { left: cx + cw - 138.0, top: y + 90.0, right: cx + cw - 18.0, bottom: y + 124.0 };
+    let sync_rc = D2D_RECT_F { left: cx + cw - 138.0, top: y + 132.0, right: cx + cw - 18.0, bottom: y + 166.0 };
     let h_sy = st.hovered_idx == Some(st.hits.len());
     st.hits.push(HitBox { rect: sync_rc, action: Action::SyncCalendarIcs });
-    ui.draw_btn(sync_rc, "Save & Sync", true, h_sy);
+    ui.draw_btn(sync_rc, "Save & Sync", false, h_sy);
 
     let cal_hint = if !st.ics_status.is_empty() {
         st.ics_status.clone()
     } else if events.is_empty() {
-        "Paste your private iCal / Outlook / Google .ics link above and press Save & Sync.".to_string()
+        "No calendar events yet. Add a manual event or sync a .ics link above.".to_string()
     } else {
         format!("Showing {} upcoming calendar event(s):", events.len().min(4))
     };
-    ui.draw_text("Segoe UI Variable Text", &cal_hint, D2D_RECT_F { left: cx + 18.0, top: y + 130.0, right: cx + cw - 18.0, bottom: y + 150.0 }, 11.5, 0, 0, c(0xAEAEB2, 0.95));
+    ui.draw_text("Segoe UI Variable Text", &cal_hint, D2D_RECT_F { left: cx + 18.0, top: y + 172.0, right: cx + cw - 18.0, bottom: y + 192.0 }, 11.5, 0, 0, c(0xAEAEB2, 0.95));
 
     for (i, ev) in events.iter().take(4).enumerate() {
-        let ry = y + 156.0 + (i as f32) * 34.0;
-        let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
+        let ry = y + 198.0 + (i as f32) * 34.0;
+        let row_rc = D2D_RECT_F { left: cx + 18.0, top: ry, right: cx + cw - 102.0, bottom: ry + 28.0 };
         if let Ok(rbg) = ui.rt.CreateSolidColorBrush(&c(0xFFFFFF, 0.055), None) {
             ui.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row_rc, radiusX: 7.0, radiusY: 7.0 }, &rbg);
         }
@@ -305,28 +341,16 @@ pub unsafe fn draw_workspace_tab(
             format!("{}  -  {} ({})", ev.time_label, ev.summary, ev.location)
         };
         ui.draw_text("Segoe UI Variable Text", &line, D2D_RECT_F { left: row_rc.left + 10.0, right: row_rc.right - 10.0, ..row_rc }, 11.8, 0, 0, c(0xE2E8F0, 1.0));
+        let dl_rc = D2D_RECT_F { left: cx + cw - 92.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
+        let h_dl = st.hovered_idx == Some(st.hits.len());
+        st.hits.push(HitBox { rect: dl_rc, action: Action::DeleteControlCalEvent(i) });
+        ui.draw_btn(dl_rc, "Delete", false, h_dl);
     }
 
     y += cal_h + 16.0;
 
-    // 7. Window Layouts & Offline Prayer Times
-    y = draw_window_layouts_card(ui, st, cx, y, cw);
-
-    // 8. Offline Prayer Times & Sun Arc Card
-    let c_pr = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 164.0 };
-    ui.draw_card(c_pr, "Offline Prayer Times & Solar Sun Arc");
-    ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Enable Prayer Tab Inside Island", "Offline countdown & horizon sun arc across cities", st.settings.prayer_enabled, "prayer_enabled");
-    let cities = ["London", "New York", "Dubai", "Istanbul", "Cairo", "Kuala Lumpur"];
-    let bw = (cw - 36.0 - 30.0) / 6.0;
-    for (i, &city) in cities.iter().enumerate() {
-        let rc = D2D_RECT_F { left: cx + 18.0 + (i as f32) * (bw + 6.0), top: y + 96.0, right: cx + 18.0 + (i as f32) * (bw + 6.0) + bw, bottom: y + 128.0 };
-        let act = st.settings.prayer_city.eq_ignore_ascii_case(city);
-        let hov = st.hovered_idx == Some(st.hits.len());
-        st.hits.push(HitBox { rect: rc, action: Action::SelectPrayerCity(i) });
-        ui.draw_btn(rc, city, act, hov);
-    }
-
-    y + 180.0
+    // 7. Window Layouts
+    draw_window_layouts_card(ui, st, cx, y, cw)
 }
 
 pub unsafe fn draw_notifications_tab(
@@ -419,31 +443,30 @@ pub unsafe fn draw_tools_tab(
     y += 194.0;
 
     // Live Tray Apps Card
-    let mut tray_names: Vec<(String, String)> = st
+    let tray_names: Vec<(String, String)> = st
         .runtime
         .tray_apps
         .iter()
         .map(|a| (a.name.clone(), a.status.clone()))
         .collect();
-    if tray_names.is_empty() {
-        for name in ["Discord", "WhatsApp", "NVIDIA", "OneDrive", "Security"] {
-            tray_names.push((name.to_string(), "Preset".to_string()));
-        }
-    }
     let vis_tray = tray_names.len().min(6);
     let c2_h = 104.0 + (vis_tray.max(1) as f32) * 34.0;
     let c2 = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + c2_h };
     ui.draw_card(c2, "Hidden System Tray Mirror");
     ui.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0, cw - 36.0, "Mirror Background Tray Apps in Notch", "Access background apps without hunting the bottom-right tray", st.settings.tray_dock_enabled, "tray_dock_enabled");
 
-    for (i, (name, status)) in tray_names.iter().take(6).enumerate() {
-        let ry = y + 92.0 + (i as f32) * 34.0;
-        let pinned = st.settings.pinned_tray_apps.iter().any(|p| name.to_ascii_lowercase().contains(&p.to_ascii_lowercase()));
-        ui.draw_text("Segoe UI Variable Text", &format!("{name}  ({status})"), D2D_RECT_F { left: cx + 22.0, top: ry, right: cx + cw - 120.0, bottom: ry + 28.0 }, 12.2, 1, 0, c(0xE2E8F0, 1.0));
-        let p_rc = D2D_RECT_F { left: cx + cw - 110.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
-        let h_p = st.hovered_idx == Some(st.hits.len());
-        st.hits.push(HitBox { rect: p_rc, action: Action::TogglePinnedTrayApp(i) });
-        ui.draw_btn(p_rc, if pinned { "In Notch" } else { "Hidden" }, pinned, h_p);
+    if tray_names.is_empty() {
+        ui.draw_text("Segoe UI Variable Text", "No running background tray apps detected right now.", D2D_RECT_F { left: cx + 22.0, top: y + 92.0, right: cx + cw - 22.0, bottom: y + 120.0 }, 11.8, 0, 0, c(0x98989D, 1.0));
+    } else {
+        for (i, (name, status)) in tray_names.iter().take(6).enumerate() {
+            let ry = y + 92.0 + (i as f32) * 34.0;
+            let pinned = st.settings.pinned_tray_apps.iter().any(|p| name.to_ascii_lowercase().contains(&p.to_ascii_lowercase()));
+            ui.draw_text("Segoe UI Variable Text", &format!("{name}  ({status})"), D2D_RECT_F { left: cx + 22.0, top: ry, right: cx + cw - 120.0, bottom: ry + 28.0 }, 12.2, 1, 0, c(0xE2E8F0, 1.0));
+            let p_rc = D2D_RECT_F { left: cx + cw - 110.0, top: ry, right: cx + cw - 18.0, bottom: ry + 28.0 };
+            let h_p = st.hovered_idx == Some(st.hits.len());
+            st.hits.push(HitBox { rect: p_rc, action: Action::TogglePinnedTrayApp(i) });
+            ui.draw_btn(p_rc, if pinned { "In Notch" } else { "Hidden" }, pinned, h_p);
+        }
     }
 
     y + c2_h + 16.0

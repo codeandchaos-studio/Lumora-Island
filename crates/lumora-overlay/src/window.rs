@@ -125,8 +125,26 @@ fn current_settings() -> Settings {
 }
 
 fn reload_settings_now(hwnd: HWND) {
-    let data = storage::load_user_data();
+    let mut data = storage::load_user_data();
     let s = data.settings.clone();
+    if let Some(cmd_val) = data.extra.remove("focus_cmd") {
+        if let Some(op) = cmd_val.get("op").and_then(|v| v.as_str()) {
+            match op {
+                "start_work" => {
+                    let secs = s.pomodoro_work_mins.clamp(1, 180) * 60;
+                    start_timer(secs, &format!("{}m Focus", s.pomodoro_work_mins.clamp(1, 180)));
+                }
+                "start_break" => {
+                    let secs = s.pomodoro_break_mins.clamp(1, 60) * 60;
+                    start_timer(secs, &format!("{}m Break", s.pomodoro_break_mins.clamp(1, 60)));
+                }
+                "pause" => crate::state::toggle_timer_pause(),
+                "stop" => stop_timer(),
+                _ => {}
+            }
+        }
+        let _ = storage::save_user_data(&data);
+    }
     if let Some(top) = data.notifications.first() {
         let prev = LAST_NOTIF_ID.swap(top.id, Ordering::Relaxed);
         if top.id != prev && prev != 0 && s.notifications {
@@ -1073,6 +1091,12 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 date_label: "Today".to_string(),
                                 timestamp_unix: now_u,
                             });
+                            let _ = storage::save_user_data(&d);
+                            *LIVE_USER_DATA.lock().unwrap() = Some(d);
+                        }
+                        HitAction::ClearFinance => {
+                            let mut d = current_user_data();
+                            d.finance.entries.clear();
                             let _ = storage::save_user_data(&d);
                             *LIVE_USER_DATA.lock().unwrap() = Some(d);
                         }

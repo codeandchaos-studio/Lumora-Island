@@ -76,22 +76,31 @@ fn query_disk_c_usage() -> (f32, f32) {
 fn live_widgets_poll_loop() {
     std::thread::sleep(Duration::from_secs(2));
     let mut last_full = Instant::now() - Duration::from_secs(600);
+    let mut last_sig = String::new();
     let mut snap = storage::load_live_widgets_snapshot();
     loop {
         if should_stop() {
             break;
         }
         live_data::read_local_ai_cli_usage(&mut snap);
-        if last_full.elapsed() >= Duration::from_secs(120) {
+        let s = storage::load_settings();
+        let sig = format!(
+            "{}|{}|{}|{}|{}|{}",
+            s.weather_city, s.weather_lat, s.weather_lon, s.currency_base, s.currency_target, s.github_username
+        );
+        if sig != last_sig || last_full.elapsed() >= Duration::from_secs(120) {
+            last_sig = sig;
             last_full = Instant::now();
-            let s = storage::load_settings();
             live_data::refresh_weather(&s.weather_city, s.weather_lat, s.weather_lon, &mut snap);
             live_data::refresh_markets(&s.currency_base, &s.currency_target, &mut snap);
             live_data::refresh_public_profiles(&s.github_username, &s.leetcode_username, &mut snap);
             snap.updated_unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            storage::save_live_widgets_snapshot(&snap);
+            lumora_core::ipc::signal_data_changed();
+        } else {
+            storage::save_live_widgets_snapshot(&snap);
         }
-        storage::save_live_widgets_snapshot(&snap);
-        for _ in 0..15 {
+        for _ in 0..2 {
             if should_stop() {
                 return;
             }

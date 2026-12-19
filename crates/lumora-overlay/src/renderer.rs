@@ -112,6 +112,7 @@ pub enum HitAction {
     SetShelfViewClips(bool),
     ToggleFinanceType,
     LogFinancePreset(usize),
+    ClearFinance,
     ToggleTransferMode,
     OpenAskCommandBar,
 }

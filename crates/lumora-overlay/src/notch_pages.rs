@@ -229,7 +229,7 @@ pub unsafe fn draw_home_page(
                 r.draw_text(&format!("{mark}  {}", n.text), nrc, &nf, if n.done { &secb } else { &fgb });
             }
             if user_data.notes.is_empty() {
-                r.draw_text("Use Control Center -> Notch Studio to add tasks", D2D_RECT_F { left: c3.left + 12.0, top: c3.top + 46.0, right: c3.right - 12.0, bottom: c3.top + 70.0 }, &nf, &secb);
+                r.draw_text("Add tasks in Control Center", D2D_RECT_F { left: c3.left + 12.0, top: c3.top + 46.0, right: c3.right - 12.0, bottom: c3.top + 70.0 }, &nf, &secb);
             }
         }
     } else {
@@ -244,7 +244,10 @@ pub unsafe fn draw_home_page(
         if let Ok(sun_br) = r.brush(RgbaColor::new(0.98, 0.78, 0.16, 1.0), opacity) {
             r.render_target.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: sun_cx, y: sun_cy }, radiusX: 11.0, radiusY: 11.0 }, &sun_br);
         }
-        let deg_txt = format!("{:.0}°", live.weather_temp_c);
+        let has_weather = !live.weather_city.trim().is_empty();
+        let deg_txt = if has_weather { format!("{:.0}°", live.weather_temp_c) } else { "--°".to_string() };
+        let cond_txt = if has_weather { live.weather_cond.as_str() } else { "No city set" };
+        let city_txt = if has_weather { live.weather_city.as_str() } else { "Set in Controls" };
         if let (Ok(hf), Ok(tf), Ok(sf), Ok(fgb), Ok(secb)) = (
             r.text_format(&settings.font_family, 10.0, false, 0),
             r.text_format(&settings.font_family, 21.0, true, 0),
@@ -254,8 +257,8 @@ pub unsafe fn draw_home_page(
         ) {
             r.draw_text("Weather", D2D_RECT_F { left: c3.left + 10.0, top: c3.top + 8.0, right: c3.right - 10.0, bottom: c3.top + 22.0 }, &hf, &secb);
             r.draw_text(&deg_txt, D2D_RECT_F { left: sun_cx + 16.0, top: c3.top + 30.0, right: c3.right - 6.0, bottom: c3.top + 58.0 }, &tf, &fgb);
-            r.draw_text(&live.weather_cond, D2D_RECT_F { left: c3.left + 10.0, top: c3.top + 74.0, right: c3.right - 10.0, bottom: c3.top + 92.0 }, &sf, &fgb);
-            r.draw_text(&live.weather_city, D2D_RECT_F { left: c3.left + 10.0, top: c3.top + 92.0, right: c3.right - 10.0, bottom: c3.bottom - 10.0 }, &sf, &secb);
+            r.draw_text(cond_txt, D2D_RECT_F { left: c3.left + 10.0, top: c3.top + 74.0, right: c3.right - 10.0, bottom: c3.top + 92.0 }, &sf, &fgb);
+            r.draw_text(city_txt, D2D_RECT_F { left: c3.left + 10.0, top: c3.top + 92.0, right: c3.right - 10.0, bottom: c3.bottom - 10.0 }, &sf, &secb);
         }
 
         let c4 = D2D_RECT_F { left: c3.right + 10.0, top: body.top, right: body.right, bottom: body.bottom };
@@ -268,7 +271,7 @@ pub unsafe fn draw_home_page(
             r.brush(RgbaColor::new(0.22, 0.62, 0.98, 0.95), opacity),
         ) {
             r.render_target.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: wcx, y: wcy }, radiusX: 18.0, radiusY: 18.0 }, &bg_r, 3.5, None);
-            let segs = ((pct / 100.0) * 16.0).round().max(1.0) as usize;
+            let segs = ((pct / 100.0) * 16.0).round() as usize;
             let mut prev = D2D_POINT_2F { x: wcx, y: wcy - 18.0 };
             for i in 1..=segs {
                 let ang = -std::f32::consts::FRAC_PI_2 + (i as f32 / 16.0) * std::f32::consts::TAU;
@@ -776,21 +779,43 @@ pub unsafe fn draw_weather_page(
             );
         }
     }
+    let has_weather = !live.weather_city.trim().is_empty();
     if let (Ok(tf), Ok(sf), Ok(fgb), Ok(sbr)) = (
         r.text_format(&settings.font_family, 22.0, true, 1),
         r.text_format(&settings.font_family, 10.2, false, 1),
         r.brush(fg, opacity),
         r.brush(sec, opacity),
     ) {
-        r.draw_text(&format!("{:.0}°", live.weather_temp_c), D2D_RECT_F { left: cx - 32.0, top: cy - 18.0, right: cx + 32.0, bottom: cy + 10.0 }, &tf, &fgb);
-        r.draw_text(&live.weather_cond, D2D_RECT_F { left: cx - 34.0, top: cy + 8.0, right: cx + 34.0, bottom: cy + 24.0 }, &sf, &sbr);
-        r.draw_text(&format!("{} · {:.0}°/{:.0}°", live.weather_city, live.weather_low_c, live.weather_high_c), D2D_RECT_F { left: body.left, top: body.bottom - 18.0, right: body.left + 132.0, bottom: body.bottom }, &sf, &sbr);
+        let deg_s = if has_weather { format!("{:.0}°", live.weather_temp_c) } else { "--°".to_string() };
+        let cond_s = if has_weather { live.weather_cond.as_str() } else { "No city" };
+        let loc_s = if has_weather {
+            format!("{} · {:.0}°/{:.0}°", live.weather_city, live.weather_low_c, live.weather_high_c)
+        } else {
+            "City not configured".to_string()
+        };
+        r.draw_text(&deg_s, D2D_RECT_F { left: cx - 32.0, top: cy - 18.0, right: cx + 32.0, bottom: cy + 10.0 }, &tf, &fgb);
+        r.draw_text(cond_s, D2D_RECT_F { left: cx - 34.0, top: cy + 8.0, right: cx + 34.0, bottom: cy + 24.0 }, &sf, &sbr);
+        r.draw_text(&loc_s, D2D_RECT_F { left: body.left, top: body.bottom - 18.0, right: body.left + 132.0, bottom: body.bottom }, &sf, &sbr);
     }
 
-    // 4-day Horizontal Range Gradient Bars on Right
+    // 4-day Horizontal Range Gradient Bars on Right (or empty prompt if no city set)
     let rx = body.left + 148.0;
+    if !has_weather {
+        let e_rc = D2D_RECT_F { left: rx, top: body.top + 8.0, right: body.right - 8.0, bottom: body.bottom - 10.0 };
+        draw_glass_card(r, e_rc, fg, opacity, 14.0);
+        if let (Ok(hf), Ok(sf), Ok(fgb), Ok(sbr)) = (
+            r.text_format(&settings.font_family, 12.0, true, 0),
+            r.text_format(&settings.font_family, 10.6, false, 0),
+            r.brush(fg, opacity),
+            r.brush(sec, opacity),
+        ) {
+            r.draw_text("No Weather City Configured", D2D_RECT_F { left: e_rc.left + 14.0, top: e_rc.top + 16.0, right: e_rc.right - 14.0, bottom: e_rc.top + 38.0 }, &hf, &fgb);
+            r.draw_text("Set your city in Control Center -> Focus, Finance & World to load live local conditions and 7-day forecast.", D2D_RECT_F { left: e_rc.left + 14.0, top: e_rc.top + 42.0, right: e_rc.right - 14.0, bottom: e_rc.bottom - 14.0 }, &sf, &sbr);
+        }
+        return;
+    }
     let items: Vec<String> = if live.weather_7day.is_empty() {
-        vec!["Today   21° - 30°".into(), "Tomorrow   21° - 28°".into(), "Next Day   21° - 29°".into(), "Day 4   22° - 31°".into()]
+        vec!["Fetching live 7-day forecast...".into()]
     } else {
         live.weather_7day.iter().take(4).cloned().collect()
     };
@@ -844,20 +869,31 @@ pub unsafe fn draw_finance_page(
         r.brush(fg, opacity),
         r.brush(sec, opacity),
     ) {
+        let inc_u = inc.max(0.0).round() as u64;
+        let exp_u = exp.max(0.0).round() as u64;
         r.draw_text("BALANCE THIS MONTH", D2D_RECT_F { left: left_rc.left + 12.0, top: left_rc.top + 10.0, right: left_rc.right - 12.0, bottom: left_rc.top + 24.0 }, &sf, &sbr);
         r.draw_text(&format!("{sym} {bal:.2}"), D2D_RECT_F { left: left_rc.left + 12.0, top: left_rc.top + 24.0, right: left_rc.right - 12.0, bottom: left_rc.top + 54.0 }, &bf, &fgb);
-        r.draw_text(&format!("Income: {sym}{inc:.0}   Expense: {sym}{exp:.0}"), D2D_RECT_F { left: left_rc.left + 12.0, top: left_rc.top + 60.0, right: left_rc.right - 12.0, bottom: left_rc.top + 78.0 }, &sf, &fgb);
+        r.draw_text(&format!("Income: {sym}{inc_u}   Expense: {sym}{exp_u}"), D2D_RECT_F { left: left_rc.left + 12.0, top: left_rc.top + 60.0, right: left_rc.right - 12.0, bottom: left_rc.top + 78.0 }, &sf, &fgb);
     }
-    let ratio = (exp / user_data.finance.monthly_budget.max(1.0)).clamp(0.0, 1.0) as f32;
+    let ratio = if user_data.finance.monthly_budget > 0.0 {
+        (exp / user_data.finance.monthly_budget).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
     let b_rc = D2D_RECT_F { left: left_rc.left + 12.0, top: left_rc.bottom - 26.0, right: left_rc.right - 12.0, bottom: left_rc.bottom - 16.0 };
     if let (Ok(tbr), Ok(fbr)) = (r.brush(fg, 0.14 * opacity), r.brush(if ratio > 0.85 { coral } else { grn }, opacity)) {
         r.render_target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: b_rc, radiusX: 4.0, radiusY: 4.0 }, &tbr);
-        r.render_target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: b_rc.left + (b_rc.right - b_rc.left) * ratio.max(0.06), ..b_rc }, radiusX: 4.0, radiusY: 4.0 }, &fbr);
+        if ratio > 0.0 {
+            r.render_target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: b_rc.left + (b_rc.right - b_rc.left) * ratio, ..b_rc }, radiusX: 4.0, radiusY: 4.0 }, &fbr);
+        }
     }
 
     let rx = left_rc.right + 12.0;
     let is_inc = state.finance_is_income;
-    draw_glass_pill_btn(r, D2D_RECT_F { left: rx, top: body.top, right: rx + 98.0, bottom: body.top + 28.0 }, if is_inc { "Mode: Income" } else { "Mode: Expense" }, HitAction::ToggleFinanceType, true, Some(if is_inc { grn } else { coral }), fg, opacity);
+    draw_glass_pill_btn(r, D2D_RECT_F { left: rx, top: body.top, right: rx + 104.0, bottom: body.top + 28.0 }, if is_inc { "Mode: Income" } else { "Mode: Expense" }, HitAction::ToggleFinanceType, true, Some(if is_inc { grn } else { coral }), fg, opacity);
+    if !user_data.finance.entries.is_empty() {
+        draw_glass_pill_btn(r, D2D_RECT_F { left: rx + 110.0, top: body.top, right: rx + 174.0, bottom: body.top + 28.0 }, "Clear", HitAction::ClearFinance, false, None, fg, opacity);
+    }
     if let (Ok(sf), Ok(sbr)) = (r.text_format(&settings.font_family, 10.6, false, 0), r.brush(sec, opacity)) {
         r.draw_text("Quick Log 1-Tap Presets:", D2D_RECT_F { left: rx, top: body.top + 36.0, right: body.right, bottom: body.top + 54.0 }, &sf, &sbr);
     }

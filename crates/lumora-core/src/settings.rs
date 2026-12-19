@@ -435,18 +435,18 @@ impl Default for Settings {
             battery_alert_pct: 20,
             temp_alert_c: 88,
             storage_alert_pct: 90,
-            weather_city: "New York".to_string(),
-            weather_lat: 40.7128,
-            weather_lon: -74.0060,
+            weather_city: String::new(),
+            weather_lat: 0.0,
+            weather_lon: 0.0,
             github_username: String::new(),
             leetcode_username: String::new(),
             currency_base: "USD".to_string(),
             currency_target: "EUR".to_string(),
-            stock_symbols: "NVDA,AAPL,MSFT".to_string(),
+            stock_symbols: String::new(),
             prayer_enabled: false,
-            prayer_city: "London".to_string(),
-            prayer_lat: 51.5074,
-            prayer_lon: -0.1278,
+            prayer_city: String::new(),
+            prayer_lat: 0.0,
+            prayer_lon: 0.0,
             prayer_tz_hours: 0.0,
             folder_stack_path: String::new(),
             auto_check_updates: true,
@@ -515,6 +515,24 @@ impl Settings {
             self.hide_show_key = "D".to_string();
         } else {
             self.hide_show_key = self.hide_show_key.to_uppercase();
+        }
+        if !self.prayer_enabled
+            && self.prayer_city == "London"
+            && (self.prayer_lat - 51.5074).abs() < 0.001
+        {
+            self.prayer_city.clear();
+            self.prayer_lat = 0.0;
+            self.prayer_lon = 0.0;
+            self.prayer_tz_hours = 0.0;
+        }
+        if !self.extra.contains_key("weather_city_user")
+            && self.weather_city == "New York"
+            && (self.weather_lat - 40.7128).abs() < 0.001
+            && (self.weather_lon + 74.0060).abs() < 0.001
+        {
+            self.weather_city.clear();
+            self.weather_lat = 0.0;
+            self.weather_lon = 0.0;
         }
         self
     }

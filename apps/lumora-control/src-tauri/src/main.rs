@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod data_entry_ui;
 mod identity_ui;
 mod studio_ui;
 mod workspace_ui;
@@ -12,11 +13,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lumora_core::{
     AVATARS, AccentMode, AnimationStyle, AvatarGroup, BackdropMaterial, CONTROL_MUTEX_NAME,
-    ClockFormat, ContourBorderMode, EdgeLightMode, LumoraUserData, NoteItem,
-    NotificationHistoryItem, OFFICIAL_WEBSITE_URL, PRODUCT_TAGLINE, PRODUCT_VERSION, Position,
-    ProgressStyle, QuickNote, RgbaColor, RuntimeTelemetry, STUDIO_NAME, STUDIO_TAGLINE, Settings,
-    ShapeStyle, ShelfItem, SpectrumStyle, THEME_PALETTES, calendar, credentials, ipc, prayer,
-    reminders, storage, updater, wallpapers, widgets,
+    CalendarEventItem, ClockFormat, ContourBorderMode, EdgeLightMode, FinanceEntry,
+    LumoraUserData, NoteItem, NotificationHistoryItem, OFFICIAL_WEBSITE_URL, PRODUCT_TAGLINE,
+    PRODUCT_VERSION, PinnedWebSite, Position, ProgressStyle, QuickNote, RgbaColor,
+    RuntimeTelemetry, STUDIO_NAME, STUDIO_TAGLINE, Settings, ShapeStyle, ShelfItem,
+    SpectrumStyle, THEME_PALETTES, calendar, credentials, ipc, live_data, prayer, reminders,
+    storage, updater, wallpapers, widgets,
 };
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{Interface, PCWSTR};
@@ -168,6 +170,13 @@ pub(crate) enum EditingField {
     GithubUser,
     WeatherCity,
     SecretToken,
+    FinBudget,
+    FinAmount,
+    FinCategory,
+    CalTitle,
+    CalTime,
+    SiteName,
+    SiteUrl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -253,6 +262,33 @@ pub(crate) enum Action {
     ToggleNotchPage(usize),
     ExtractWallpaperAccent,
     SetWaterGoal(u32),
+    AddControlWaterMl(u32),
+    ResetControlWater,
+    SetPomodoroWorkMins(u32),
+    SetPomodoroBreakMins(u32),
+    ControlFocusCmd(u8),
+    SetFinanceCurrency(&'static str),
+    FocusFinBudgetInput,
+    SaveFinanceBudget,
+    ToggleControlFinanceMode,
+    FocusFinAmountInput,
+    FocusFinCatInput,
+    AddControlFinanceEntry,
+    DeleteControlFinanceEntry(u64),
+    ClearControlFinance,
+    FocusCalTitleInput,
+    FocusCalTimeInput,
+    AddControlCalEvent,
+    DeleteControlCalEvent(usize),
+    ClearControlCalEvents,
+    ClearControlShelf,
+    ClearWeatherCity,
+    ClearPrayerCity,
+    FocusSiteNameInput,
+    FocusSiteUrlInput,
+    AddControlSite,
+    OpenControlSite(usize),
+    RemoveControlSite(usize),
     Slider(&'static str, f32, f32),
 }
 
@@ -283,6 +319,14 @@ pub(crate) struct ControlState {
     pub(crate) github_draft: String,
     pub(crate) weather_draft: String,
     pub(crate) token_draft: String,
+    pub(crate) fin_budget_draft: String,
+    pub(crate) fin_is_income: bool,
+    pub(crate) fin_amount_draft: String,
+    pub(crate) fin_cat_draft: String,
+    pub(crate) cal_title_draft: String,
+    pub(crate) cal_time_draft: String,
+    pub(crate) site_name_draft: String,
+    pub(crate) site_url_draft: String,
     pub(crate) clear_include_pinned: bool,
     pub(crate) update_status: String,
     pub(crate) pending_update: Option<updater::ReleaseUpdateInfo>,
@@ -1226,7 +1270,7 @@ impl ControlUi {
             let notch_tabs: &[(NavTab, &str)] = &[
                 (NavTab::Overview, "Home & Pages"),
                 (NavTab::Identity, "Identity & 26 Faces"),
-                (NavTab::Workspace, "Focus, Water & Shelf"),
+                (NavTab::Workspace, "Focus, Finance & World"),
                 (NavTab::Geometry, "Shape & Motion"),
                 (NavTab::Notifications, "Alerts, Tray & Tools"),
                 (NavTab::Modules, "Engine & Hotkeys"),
@@ -1380,15 +1424,7 @@ impl ControlUi {
                     y += 120.0;
                 }
                 NavTab::Workspace => {
-                    let wc = D2D_RECT_F { left: cx, top: y, right: cx + cw, bottom: y + 114.0 };
-                    self.draw_card(wc, "Daily Hydration Goal & Focus Sync");
-                    self.draw_chip_group(&mut st.hits, cx + 18.0, y + 42.0, cw - 36.0, "Water Target (Synced with Notch Water Page)", &[
-                        ("1,500 ml", s.water_goal_ml == 1500, Action::SetWaterGoal(1500)),
-                        ("2,000 ml", s.water_goal_ml == 2000, Action::SetWaterGoal(2000)),
-                        ("2,500 ml", s.water_goal_ml == 2500, Action::SetWaterGoal(2500)),
-                        ("3,000 ml", s.water_goal_ml == 3000, Action::SetWaterGoal(3000)),
-                    ]);
-                    y += 130.0;
+                    y = crate::data_entry_ui::draw_focus_water_finance_world(self, st, cx, y, cw);
                     y = crate::workspace_ui::draw_workspace_tab(self, st, cx, y, cw);
                 }
                 NavTab::Widgets => {
@@ -1397,6 +1433,7 @@ impl ControlUi {
                 NavTab::Notifications | NavTab::Tools => {
                     y = crate::workspace_ui::draw_notifications_tab(self, st, cx, y, cw);
                     y = crate::workspace_ui::draw_tools_tab(self, st, cx, y, cw);
+                    y = crate::data_entry_ui::draw_pinned_sites_card(self, st, cx, y, cw);
                 }
                 NavTab::Profiles => {
                     y = crate::studio_ui::draw_profiles_and_suite_overview(self, st, cx, y, cw);
@@ -2230,16 +2267,22 @@ fn apply_action(
             st.user_data = storage::load_user_data();
         }
         Action::SelectPrayerCity(idx) => {
-            let names = ["London", "New York", "Dubai", "Istanbul", "Cairo", "Kuala Lumpur"];
-            if let Some(&target_name) = names.get(idx) {
-                if let Some(p) = prayer::PRAYER_CITIES.iter().find(|c| c.name == target_name) {
-                    st.settings.prayer_city = p.name.to_string();
-                    st.settings.prayer_lat = p.lat;
-                    st.settings.prayer_lon = p.lon;
-                    st.settings.prayer_tz_hours = p.tz_hours;
-                    save = true;
-                }
+            if let Some(p) = prayer::PRAYER_CITIES.get(idx) {
+                st.settings.prayer_enabled = true;
+                st.settings.prayer_city = p.name.to_string();
+                st.settings.prayer_lat = p.lat;
+                st.settings.prayer_lon = p.lon;
+                st.settings.prayer_tz_hours = p.tz_hours;
+                save = true;
             }
+        }
+        Action::ClearPrayerCity => {
+            st.settings.prayer_enabled = false;
+            st.settings.prayer_city.clear();
+            st.settings.prayer_lat = 0.0;
+            st.settings.prayer_lon = 0.0;
+            st.settings.prayer_tz_hours = 0.0;
+            save = true;
         }
         Action::RunStudioTool(cmd) => match cmd {
             0 => lumora_overlay::desktop_tools::run_screen_ocr(),
@@ -2254,9 +2297,30 @@ fn apply_action(
         Action::FocusWeatherCityInput => st.editing = EditingField::WeatherCity,
         Action::SaveFeedHandles => {
             st.settings.github_username = st.github_draft.trim().to_string();
-            st.settings.weather_city = st.weather_draft.trim().to_string();
+            let city = st.weather_draft.trim().to_string();
+            st.settings.weather_city = city.clone();
             st.settings.weather_lat = 0.0;
             st.settings.weather_lon = 0.0;
+            if city.is_empty() {
+                st.settings.extra.remove("weather_city_user");
+                let mut snap = storage::load_live_widgets_snapshot();
+                live_data::refresh_weather("", 0.0, 0.0, &mut snap);
+                storage::save_live_widgets_snapshot(&snap);
+            } else {
+                st.settings.extra.insert("weather_city_user".to_string(), serde_json::json!(true));
+            }
+            st.editing = EditingField::None;
+            save = true;
+        }
+        Action::ClearWeatherCity => {
+            st.weather_draft.clear();
+            st.settings.weather_city.clear();
+            st.settings.weather_lat = 0.0;
+            st.settings.weather_lon = 0.0;
+            st.settings.extra.remove("weather_city_user");
+            let mut snap = storage::load_live_widgets_snapshot();
+            live_data::refresh_weather("", 0.0, 0.0, &mut snap);
+            storage::save_live_widgets_snapshot(&snap);
             st.editing = EditingField::None;
             save = true;
         }
@@ -2509,13 +2573,7 @@ fn apply_action(
             run_quick_tool_ctrl(cmd);
         }
         Action::TogglePinnedTrayApp(idx) => {
-            let mut names: Vec<String> = st.runtime.tray_apps.iter().map(|a| a.name.clone()).collect();
-            if names.is_empty() {
-                names = ["Discord", "WhatsApp", "NVIDIA", "OneDrive", "Security"]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect();
-            }
+            let names: Vec<String> = st.runtime.tray_apps.iter().map(|a| a.name.clone()).collect();
             if let Some(name) = names.get(idx) {
                 if let Some(pos) = st
                     .settings
@@ -2667,6 +2725,191 @@ fn apply_action(
             st.user_data = d;
             save = true;
         }
+        Action::AddControlWaterMl(add) => {
+            let mut d = storage::load_user_data();
+            d.water_log.ml = d.water_log.ml.saturating_add(add);
+            if d.water_log.date_key.is_empty() {
+                d.water_log.date_key = "today".to_string();
+            }
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::ResetControlWater => {
+            let mut d = storage::load_user_data();
+            d.water_log.ml = 0;
+            d.water_log.date_key = "today".to_string();
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::SetPomodoroWorkMins(mins) => {
+            st.settings.pomodoro_work_mins = mins;
+            save = true;
+        }
+        Action::SetPomodoroBreakMins(mins) => {
+            st.settings.pomodoro_break_mins = mins;
+            save = true;
+        }
+        Action::ControlFocusCmd(cmd) => {
+            let op = match cmd {
+                0 => "start_work",
+                1 => "start_break",
+                2 => "pause",
+                _ => "stop",
+            };
+            let now_u = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            let mut d = storage::load_user_data();
+            d.extra.insert("focus_cmd".to_string(), serde_json::json!({ "op": op, "ts": now_u }));
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::SetFinanceCurrency(sym) => {
+            let mut d = storage::load_user_data();
+            d.finance.currency_symbol = sym.to_string();
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::FocusFinBudgetInput => st.editing = EditingField::FinBudget,
+        Action::SaveFinanceBudget => {
+            if let Ok(val) = st.fin_budget_draft.trim().parse::<f64>() {
+                let mut d = storage::load_user_data();
+                d.finance.monthly_budget = val.max(0.0);
+                let _ = storage::save_user_data(&d);
+                st.user_data = d;
+            }
+            st.editing = EditingField::None;
+        }
+        Action::ToggleControlFinanceMode => {
+            st.fin_is_income = !st.fin_is_income;
+        }
+        Action::FocusFinAmountInput => st.editing = EditingField::FinAmount,
+        Action::FocusFinCatInput => st.editing = EditingField::FinCategory,
+        Action::AddControlFinanceEntry => {
+            if let Ok(amt) = st.fin_amount_draft.trim().parse::<f64>() {
+                if amt > 0.0 {
+                    let cat = if st.fin_cat_draft.trim().is_empty() {
+                        if st.fin_is_income { "Income".to_string() } else { "Expense".to_string() }
+                    } else {
+                        st.fin_cat_draft.trim().to_string()
+                    };
+                    let now_u = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().max(1);
+                    let mut d = storage::load_user_data();
+                    let nid = d.finance.entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+                    d.finance.entries.push(FinanceEntry {
+                        id: nid,
+                        is_income: st.fin_is_income,
+                        amount: amt,
+                        category: cat,
+                        account: "Main".to_string(),
+                        note: String::new(),
+                        date_label: "Today".to_string(),
+                        timestamp_unix: now_u,
+                    });
+                    let _ = storage::save_user_data(&d);
+                    st.user_data = d;
+                    st.fin_amount_draft.clear();
+                    st.fin_cat_draft.clear();
+                }
+            }
+            st.editing = EditingField::None;
+        }
+        Action::DeleteControlFinanceEntry(id) => {
+            let mut d = storage::load_user_data();
+            d.finance.entries.retain(|e| e.id != id);
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::ClearControlFinance => {
+            let mut d = storage::load_user_data();
+            d.finance.entries.clear();
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::FocusCalTitleInput => st.editing = EditingField::CalTitle,
+        Action::FocusCalTimeInput => st.editing = EditingField::CalTime,
+        Action::AddControlCalEvent => {
+            let summary = st.cal_title_draft.trim().to_string();
+            if !summary.is_empty() {
+                let tm = if st.cal_time_draft.trim().is_empty() {
+                    "Today".to_string()
+                } else {
+                    st.cal_time_draft.trim().to_string()
+                };
+                let now_u = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                let mut d = storage::load_user_data();
+                d.calendar_events.insert(0, CalendarEventItem {
+                    uid: format!("manual-{now_u}-{}", d.calendar_events.len()),
+                    summary,
+                    time_label: tm,
+                    start_unix: now_u,
+                    end_unix: now_u + 1800,
+                    location: String::new(),
+                    all_day: false,
+                });
+                let _ = storage::save_user_data(&d);
+                st.user_data = d;
+                st.cal_title_draft.clear();
+                st.cal_time_draft.clear();
+                st.ics_status = "Added manual event.".to_string();
+            }
+            st.editing = EditingField::None;
+        }
+        Action::DeleteControlCalEvent(idx) => {
+            let mut d = storage::load_user_data();
+            if idx < d.calendar_events.len() {
+                d.calendar_events.remove(idx);
+                let _ = storage::save_user_data(&d);
+                st.user_data = d;
+            }
+        }
+        Action::ClearControlCalEvents => {
+            let mut d = storage::load_user_data();
+            d.calendar_events.clear();
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+            st.ics_status = "Cleared events.".to_string();
+        }
+        Action::ClearControlShelf => {
+            let mut d = storage::load_user_data();
+            d.shelf_items.clear();
+            let _ = storage::save_user_data(&d);
+            st.user_data = d;
+        }
+        Action::FocusSiteNameInput => st.editing = EditingField::SiteName,
+        Action::FocusSiteUrlInput => st.editing = EditingField::SiteUrl,
+        Action::AddControlSite => {
+            let name = st.site_name_draft.trim().to_string();
+            let mut url = st.site_url_draft.trim().to_string();
+            if !name.is_empty() && !url.is_empty() {
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    url = format!("https://{url}");
+                }
+                let mut d = storage::load_user_data();
+                if d.pinned_sites.len() < 4 {
+                    let nid = d.pinned_sites.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                    d.pinned_sites.push(PinnedWebSite { id: nid, name, url });
+                    d.extra.insert("pinned_sites_user".to_string(), serde_json::json!(true));
+                    let _ = storage::save_user_data(&d);
+                    st.user_data = d;
+                    st.site_name_draft.clear();
+                    st.site_url_draft.clear();
+                }
+            }
+            st.editing = EditingField::None;
+        }
+        Action::OpenControlSite(idx) => {
+            if let Some(site) = st.user_data.pinned_sites.get(idx) {
+                identity_ui::open_folder_or_url(&site.url);
+            }
+        }
+        Action::RemoveControlSite(idx) => {
+            let mut d = storage::load_user_data();
+            if idx < d.pinned_sites.len() {
+                d.pinned_sites.remove(idx);
+                d.extra.insert("pinned_sites_user".to_string(), serde_json::json!(true));
+                let _ = storage::save_user_data(&d);
+                st.user_data = d;
+            }
+        }
         Action::Slider(key, min, max) => {
             st.dragging_slider = Some((rect, key, min, max));
             apply_slider(st, key, min, max, x_dip, rect);
@@ -2813,6 +3056,48 @@ unsafe extern "system" fn control_wnd_proc(
                     else if vk == VK_BACK.0 { st.token_draft.pop(); }
                     let _ = InvalidateRect(hwnd, None, false);
                 }
+                EditingField::FinBudget => {
+                    if vk == VK_ESCAPE.0 { st.editing = EditingField::None; }
+                    else if vk == VK_RETURN.0 { apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::SaveFinanceBudget, 0.0, D2D_RECT_F::default()); }
+                    else if vk == VK_BACK.0 { st.fin_budget_draft.pop(); }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                EditingField::FinAmount => {
+                    if vk == VK_ESCAPE.0 { st.editing = EditingField::None; }
+                    else if vk == VK_RETURN.0 { st.editing = EditingField::FinCategory; }
+                    else if vk == VK_BACK.0 { st.fin_amount_draft.pop(); }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                EditingField::FinCategory => {
+                    if vk == VK_ESCAPE.0 { st.editing = EditingField::None; }
+                    else if vk == VK_RETURN.0 { apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::AddControlFinanceEntry, 0.0, D2D_RECT_F::default()); }
+                    else if vk == VK_BACK.0 { st.fin_cat_draft.pop(); }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                EditingField::CalTitle => {
+                    if vk == VK_ESCAPE.0 { st.editing = EditingField::None; }
+                    else if vk == VK_RETURN.0 { apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::AddControlCalEvent, 0.0, D2D_RECT_F::default()); }
+                    else if vk == VK_BACK.0 { st.cal_title_draft.pop(); }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                EditingField::CalTime => {
+                    if vk == VK_ESCAPE.0 { st.editing = EditingField::None; }
+                    else if vk == VK_RETURN.0 { apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::AddControlCalEvent, 0.0, D2D_RECT_F::default()); }
+                    else if vk == VK_BACK.0 { st.cal_time_draft.pop(); }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                EditingField::SiteName => {
+                    if vk == VK_ESCAPE.0 { st.editing = EditingField::None; }
+                    else if vk == VK_RETURN.0 { st.editing = EditingField::SiteUrl; }
+                    else if vk == VK_BACK.0 { st.site_name_draft.pop(); }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                EditingField::SiteUrl => {
+                    if vk == VK_ESCAPE.0 { st.editing = EditingField::None; }
+                    else if vk == VK_RETURN.0 { apply_action(hwnd, &ctx.state, &mut ctx.ui, &mut st, Action::AddControlSite, 0.0, D2D_RECT_F::default()); }
+                    else if vk == VK_BACK.0 { st.site_url_draft.pop(); }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
                 EditingField::None => {}
             }
             LRESULT(0)
@@ -2853,6 +3138,34 @@ unsafe extern "system" fn control_wnd_proc(
                         }
                         EditingField::SecretToken if st.token_draft.len() < 200 => {
                             st.token_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::FinBudget if (c.is_ascii_digit() || c == '.') && st.fin_budget_draft.len() < 12 => {
+                            st.fin_budget_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::FinAmount if (c.is_ascii_digit() || c == '.') && st.fin_amount_draft.len() < 12 => {
+                            st.fin_amount_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::FinCategory if st.fin_cat_draft.len() < 40 => {
+                            st.fin_cat_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::CalTitle if st.cal_title_draft.len() < 64 => {
+                            st.cal_title_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::CalTime if st.cal_time_draft.len() < 24 => {
+                            st.cal_time_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::SiteName if st.site_name_draft.len() < 24 => {
+                            st.site_name_draft.push(c);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        EditingField::SiteUrl if st.site_url_draft.len() < 180 => {
+                            st.site_url_draft.push(c);
                             let _ = InvalidateRect(hwnd, None, false);
                         }
                         _ => {}
@@ -3072,6 +3385,11 @@ fn main() {
         let initial_ics = user_data.settings.calendar_ics_url.clone();
         let initial_gh = user_data.settings.github_username.clone();
         let initial_wc = user_data.settings.weather_city.clone();
+        let initial_bd = if user_data.finance.monthly_budget > 0.0 {
+            format!("{:.0}", user_data.finance.monthly_budget)
+        } else {
+            String::new()
+        };
         let runtime = storage::load_runtime_telemetry();
         let state = Arc::new(Mutex::new(ControlState {
             surface_mode: SurfaceMode::Notch,
@@ -3100,6 +3418,14 @@ fn main() {
             github_draft: initial_gh,
             weather_draft: initial_wc,
             token_draft: String::new(),
+            fin_budget_draft: initial_bd,
+            fin_is_income: false,
+            fin_amount_draft: String::new(),
+            fin_cat_draft: String::new(),
+            cal_title_draft: String::new(),
+            cal_time_draft: String::new(),
+            site_name_draft: String::new(),
+            site_url_draft: String::new(),
             clear_include_pinned: false,
             update_status: String::new(),
             pending_update: None,

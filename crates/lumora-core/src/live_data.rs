@@ -108,6 +108,20 @@ fn wmo_code_to_text(code: i64) -> &'static str {
 }
 
 pub fn refresh_weather(city: &str, mut lat: f64, mut lon: f64, snap: &mut LiveWidgetsSnapshot) {
+    if city.trim().is_empty() && lat.abs() < 0.01 && lon.abs() < 0.01 {
+        snap.weather_city.clear();
+        snap.weather_temp_c = 0.0;
+        snap.weather_cond.clear();
+        snap.weather_humidity = 0;
+        snap.weather_wind_kmh = 0.0;
+        snap.weather_high_c = 0.0;
+        snap.weather_low_c = 0.0;
+        snap.weather_sunrise.clear();
+        snap.weather_sunset.clear();
+        snap.weather_7day.clear();
+        snap.weather_hourly.clear();
+        return;
+    }
     if !city.trim().is_empty() && (lat.abs() < 0.01 && lon.abs() < 0.01) {
         let geo_url = format!(
             "https://geocoding-api.open-meteo.com/v1/search?name={}&count=1",
@@ -122,12 +136,15 @@ pub fn refresh_weather(city: &str, mut lat: f64, mut lon: f64, snap: &mut LiveWi
             }
         }
     }
+    if lat.abs() < 0.01 && lon.abs() < 0.01 {
+        return;
+    }
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,weather_code&timezone=auto&forecast_days=7"
     );
     if let Ok(txt) = fetch_https_text(&url) {
         if let Ok(v) = serde_json::from_str::<Value>(&txt) {
-            snap.weather_city = if city.trim().is_empty() { "Local".to_string() } else { city.to_string() };
+            snap.weather_city = city.trim().to_string();
             snap.weather_temp_c = v["current"]["temperature_2m"].as_f64().unwrap_or(22.0) as f32;
             snap.weather_humidity = v["current"]["relative_humidity_2m"].as_i64().unwrap_or(55) as i32;
             snap.weather_wind_kmh = v["current"]["wind_speed_10m"].as_f64().unwrap_or(10.0) as f32;

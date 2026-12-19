@@ -249,7 +249,7 @@ impl Default for WaterLog {
     fn default() -> Self {
         Self {
             date_key: String::new(),
-            ml: 1200,
+            ml: 0,
             goal_ml: 2000,
         }
     }
@@ -280,29 +280,8 @@ impl Default for FinanceStore {
     fn default() -> Self {
         Self {
             currency_symbol: "$".to_string(),
-            monthly_budget: 2500.0,
-            entries: vec![
-                FinanceEntry {
-                    id: 1,
-                    is_income: true,
-                    amount: 3200.0,
-                    category: "Salary".to_string(),
-                    account: "Main space".to_string(),
-                    note: "Monthly deposit".to_string(),
-                    date_label: "Dec 15".to_string(),
-                    timestamp_unix: 0,
-                },
-                FinanceEntry {
-                    id: 2,
-                    is_income: false,
-                    amount: 14.50,
-                    category: "Coffee".to_string(),
-                    account: "Main space".to_string(),
-                    note: "Espresso & pastry".to_string(),
-                    date_label: "Today".to_string(),
-                    timestamp_unix: 0,
-                },
-            ],
+            monthly_budget: 0.0,
+            entries: Vec::new(),
         }
     }
 }
@@ -347,12 +326,7 @@ impl Default for LumoraUserData {
             recent_launches: Vec::new(),
             notifications: Vec::new(),
             window_layouts: Vec::new(),
-            pinned_sites: vec![
-                PinnedWebSite { id: 1, name: "YouTube".to_string(), url: "https://www.youtube.com".to_string() },
-                PinnedWebSite { id: 2, name: "YT Music".to_string(), url: "https://music.youtube.com".to_string() },
-                PinnedWebSite { id: 3, name: "Spotify".to_string(), url: "https://open.spotify.com".to_string() },
-                PinnedWebSite { id: 4, name: "GitHub".to_string(), url: "https://github.com".to_string() },
-            ],
+            pinned_sites: Vec::new(),
             profile_triggers: Vec::new(),
             screen_time: ScreenTimeStore::default(),
             water_log: WaterLog::default(),
@@ -396,6 +370,31 @@ impl LumoraUserData {
         }
         if self.notifications.len() > 30 {
             self.notifications.truncate(30);
+        }
+        // Purge legacy hardcoded dummy seed rows if present from older builds.
+        let had_only_legacy_finance = self.finance.entries.len() == 2
+            && self.finance.entries.iter().all(|e| {
+                e.timestamp_unix == 0
+                    && (e.note == "Monthly deposit" || e.note == "Espresso & pastry")
+            });
+        self.finance.entries.retain(|e| {
+            !(e.timestamp_unix == 0
+                && (e.note == "Monthly deposit" || e.note == "Espresso & pastry"))
+        });
+        if had_only_legacy_finance && (self.finance.monthly_budget - 2500.0).abs() < 0.01 {
+            self.finance.monthly_budget = 0.0;
+        }
+        if self.water_log.date_key.is_empty() && self.water_log.ml == 1200 {
+            self.water_log.ml = 0;
+        }
+        let has_only_legacy_sites = !self.extra.contains_key("pinned_sites_user")
+            && self.pinned_sites.len() == 4
+            && self.pinned_sites.iter().enumerate().all(|(idx, s)| {
+                s.id == (idx as u64 + 1)
+                    && matches!(s.name.as_str(), "YouTube" | "YT Music" | "Spotify" | "GitHub")
+            });
+        if has_only_legacy_sites {
+            self.pinned_sites.clear();
         }
         self
     }
