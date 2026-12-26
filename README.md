@@ -1,5 +1,11 @@
 ﻿<div align="center">
   <img src="assets/brand/lumora-banner.png" alt="Lumora Island" width="680" />
+  <br /><br />
+  <a href="assets/brand/lumora-promo.mp4">
+    <img src="assets/brand/lumora-promo.webp" alt="Lumora Island Promo Preview" width="680" />
+  </a>
+  <br />
+  <sub>Click preview to watch full 1080p MP4 (<a href="assets/brand/lumora-promo.mp4">lumora-promo.mp4</a>)</sub>
   <br />
   <h3>LUMORA ISLAND</h3>
   <p><strong>Liquid Glass Dynamic Island &amp; Live Widgets.</strong></p>
