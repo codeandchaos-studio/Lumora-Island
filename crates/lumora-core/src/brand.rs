@@ -20,7 +20,13 @@ pub const WALLPAPERS_DIR_NAME: &str = "wallpapers";
 pub const SCREENTIME_DIR_NAME: &str = "screentime";
 pub const PORTABLE_MARKER_NAME: &str = "lumora.portable";
 pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/codeandchaos-studio/Lumora-Island/releases/latest";
-pub const OFFICIAL_WEBSITE_URL: &str = "https://github.com/codeandchaos-studio/Lumora-Island";
+pub const OFFICIAL_WEBSITE_URL: &str = "https://lumoraisland.codeandchaos.dpdns.org/";
+pub const GITHUB_REPO_URL: &str = "https://github.com/codeandchaos-studio/Lumora-Island";
+pub const PRIVACY_POLICY_URL: &str = "https://codeandchaos.dpdns.org/privacy/lumora-island";
+pub const SUPPORT_EMAIL: &str = "codeandchaos.studio@gmail.com";
+pub const STORE_ID: &str = "9N9QK7WCFTPV";
+pub const STORE_URL: &str = "https://apps.microsoft.com/detail/9N9QK7WCFTPV";
+pub const STORE_PROTOCOL_URL: &str = "ms-windows-store://pdp/?productid=9N9QK7WCFTPV";
 
 pub const OVERLAY_MUTEX_NAME: &str = "Local\\LumoraIslandOverlayMutex";
 pub const CONTROL_MUTEX_NAME: &str = "Local\\LumoraIslandControlMutex";

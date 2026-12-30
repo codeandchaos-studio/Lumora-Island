@@ -37,6 +37,12 @@ jobs:
           $version = "${{ github.ref_name }}".TrimStart("v", "V")
           .\scripts\package-windows.ps1 -Version $version -Target "x86_64-pc-windows-msvc"
 
+      - name: Build unsigned Microsoft Store MSIX
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v", "V")
+          .\scripts\package-msix.ps1 -Version $version -Target "x86_64-pc-windows-msvc"
+
       - name: Assemble release notes
         shell: pwsh
         run: |
@@ -66,6 +72,9 @@ jobs:
         with:
           name: Lumora Island ${{ github.ref_name }}
           body_path: release_notes.md
+          fail_on_unmatched_files: false
           files: |
             releases/windows/LumoraIsland-Setup-*.exe
             releases/windows/LumoraIsland-Portable-*.exe
+            releases/windows/LumoraIsland-Store-*.msix
+            releases/**/*.apk

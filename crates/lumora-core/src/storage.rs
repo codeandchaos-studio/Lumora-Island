@@ -21,7 +21,39 @@ pub fn exe_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
 }
 
+pub fn is_store_packaged() -> bool {
+    if option_env!("LUMORA_STORE_BUILD") == Some("1") {
+        return true;
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::{PCWSTR, s};
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+        type FnGetCurrentPackageFullName = unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
+        let mod_name: Vec<u16> = OsStr::new("kernel32.dll")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        if let Ok(hmod) = GetModuleHandleW(PCWSTR(mod_name.as_ptr())) {
+            if let Some(proc) = GetProcAddress(hmod, s!("GetCurrentPackageFullName")) {
+                let func: FnGetCurrentPackageFullName = std::mem::transmute(proc);
+                let mut len: u32 = 0;
+                let rc = func(&mut len, std::ptr::null_mut());
+                // ERROR_INSUFFICIENT_BUFFER (122) or ERROR_SUCCESS (0) indicates MSIX container
+                return rc == 122 || rc == 0;
+            }
+        }
+    }
+    false
+}
+
 pub fn is_portable_mode() -> bool {
+    if is_store_packaged() {
+        return false;
+    }
     if std::env::args().any(|a| a == "--portable") {
         return true;
     }

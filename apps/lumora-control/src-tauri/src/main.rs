@@ -16,7 +16,7 @@ use lumora_core::{
     CalendarEventItem, ClockFormat, ContourBorderMode, EdgeLightMode, FinanceEntry,
     LumoraUserData, NoteItem, NotificationHistoryItem, OFFICIAL_WEBSITE_URL, PRODUCT_TAGLINE,
     PRODUCT_VERSION, PinnedWebSite, Position, ProgressStyle, QuickNote, RgbaColor,
-    RuntimeTelemetry, STUDIO_NAME, STUDIO_TAGLINE, Settings, ShapeStyle, ShelfItem,
+    RuntimeTelemetry, STORE_PROTOCOL_URL, STUDIO_NAME, STUDIO_TAGLINE, Settings, ShapeStyle, ShelfItem,
     SpectrumStyle, THEME_PALETTES, calendar, credentials, ipc, live_data, prayer, reminders,
     storage, updater, wallpapers, widgets,
 };
@@ -259,6 +259,7 @@ pub(crate) enum Action {
     InstallFoundUpdate,
     OpenDataFolder,
     OpenWebsite,
+    OpenStoreUpdates,
     ToggleNotchPage(usize),
     ExtractWallpaperAccent,
     SetWaterGoal(u32),
@@ -307,6 +308,7 @@ pub(crate) struct ControlState {
     pub(crate) runtime: RuntimeTelemetry,
     pub(crate) overlay_online: bool,
     pub(crate) portable: bool,
+    pub(crate) store_packaged: bool,
     pub(crate) avatar_filter: u8,
     pub(crate) widget_cat_filter: usize,
     pub(crate) selected_secret_svc: usize,
@@ -1388,7 +1390,14 @@ impl ControlUi {
                     self.draw_toggle(&mut st.hits, card_l.left + 18.0, y + 180.0, lw, "Auto-Slim Maximized", "Flatten into slim bar when active window maximizes", s.auto_slim_maximized, "auto_slim_maximized");
 
                     self.draw_card(card_r, "Runtime & Actions");
-                    self.draw_text("Segoe UI Variable Text", if st.portable { "Mode: Standalone Portable" } else { "Mode: Installed Desktop" }, D2D_RECT_F { left: card_r.left + 18.0, top: y + 44.0, right: card_r.right - 18.0, bottom: y + 68.0 }, 12.5, 1, 0, c(0xAEAEB2, 1.0));
+                    let mode_label = if st.store_packaged {
+                        "Mode: Microsoft Store Package"
+                    } else if st.portable {
+                        "Mode: Standalone Portable"
+                    } else {
+                        "Mode: Installed Desktop"
+                    };
+                    self.draw_text("Segoe UI Variable Text", mode_label, D2D_RECT_F { left: card_r.left + 18.0, top: y + 44.0, right: card_r.right - 18.0, bottom: y + 68.0 }, 12.5, 1, 0, c(0xAEAEB2, 1.0));
                     let r_btn = D2D_RECT_F { left: card_r.left + 18.0, top: y + 88.0, right: card_r.right - 18.0, bottom: y + 126.0 };
                     let h1 = st.hovered_idx == Some(st.hits.len());
                     st.hits.push(HitBox { rect: r_btn, action: Action::RestartOverlay });
@@ -1749,7 +1758,16 @@ impl ControlUi {
                         ("Coffee Keep-Awake", "Prevent Windows display and sleep timeout while active", s.keep_awake_enabled, "keep_awake_enabled"),
                         ("Show Download Speed on Resting Pill", "Display live download speed next to the clock", s.show_speed_in_pill, "show_speed_in_pill"),
                         ("Mic & Camera Privacy Dots", "Bold Red Mic and Green Camera conferencing indicators", s.privacy_dots, "privacy_dots"),
-                        ("Check for Updates Automatically", "Notify in-app when a new release is published", s.auto_check_updates, "auto_check_updates"),
+                        (
+                            "Check for Updates Automatically",
+                            if st.store_packaged {
+                                "Updates are delivered automatically by Microsoft Store"
+                            } else {
+                                "Notify in-app when a new release is published"
+                            },
+                            !st.store_packaged && s.auto_check_updates,
+                            "auto_check_updates",
+                        ),
                     ];
                     for (i, (t, h, v, k)) in mods.iter().enumerate() {
                         self.draw_toggle(&mut st.hits, cx + 18.0, y + 40.0 + (i as f32) * 41.5, cw - 36.0, t, h, *v, k);
@@ -1857,7 +1875,10 @@ impl ControlUi {
 
                     let upd_btn = D2D_RECT_F { left: cx + 18.0, top: y + 48.0, right: cx + 220.0, bottom: y + 84.0 };
                     let h_u = st.hovered_idx == Some(st.hits.len());
-                    if st.pending_update.is_some() {
+                    if st.store_packaged {
+                        st.hits.push(HitBox { rect: upd_btn, action: Action::OpenStoreUpdates });
+                        self.draw_btn(upd_btn, "Store Updates", true, h_u);
+                    } else if st.pending_update.is_some() {
                         st.hits.push(HitBox { rect: upd_btn, action: Action::InstallFoundUpdate });
                         self.draw_btn(upd_btn, "Download Now", true, h_u);
                     } else {
@@ -1875,7 +1896,9 @@ impl ControlUi {
                     st.hits.push(HitBox { rect: web_btn, action: Action::OpenWebsite });
                     self.draw_btn(web_btn, "Official Website", false, h_w);
 
-                    let upd_msg = if st.update_status.is_empty() {
+                    let upd_msg = if st.store_packaged {
+                        format!("Microsoft Store v{} (updates flow via Microsoft Store)", PRODUCT_VERSION)
+                    } else if st.update_status.is_empty() {
                         format!("Installed version v{}", PRODUCT_VERSION)
                     } else {
                         st.update_status.clone()
@@ -2102,7 +2125,11 @@ fn apply_action(
                 "show_speed_in_pill" => st.settings.show_speed_in_pill = !st.settings.show_speed_in_pill,
                 "tray_dock_enabled" => st.settings.tray_dock_enabled = !st.settings.tray_dock_enabled,
                 "quick_actions_enabled" => st.settings.quick_actions_enabled = !st.settings.quick_actions_enabled,
-                "auto_check_updates" => st.settings.auto_check_updates = !st.settings.auto_check_updates,
+                "auto_check_updates" => {
+                    if !st.store_packaged {
+                        st.settings.auto_check_updates = !st.settings.auto_check_updates;
+                    }
+                }
                 "home_work_mode" => st.settings.home_work_mode = !st.settings.home_work_mode,
                 "retro_cassette_mode" => st.settings.retro_cassette_mode = !st.settings.retro_cassette_mode,
                 "notch_light_mode" => st.settings.notch_light_mode = !st.settings.notch_light_mode,
@@ -2616,7 +2643,14 @@ fn apply_action(
         Action::OpenWebsite => {
             identity_ui::open_folder_or_url(OFFICIAL_WEBSITE_URL);
         }
+        Action::OpenStoreUpdates => {
+            identity_ui::open_folder_or_url(STORE_PROTOCOL_URL);
+        }
         Action::CheckForUpdates => {
+            if st.store_packaged {
+                st.update_status = "Updates are managed automatically by Microsoft Store.".to_string();
+                return;
+            }
             st.update_status = "Checking for updates...".to_string();
             let arc = Arc::clone(st_arc);
             let hwnd_raw = hwnd.0 as isize;
@@ -2638,6 +2672,9 @@ fn apply_action(
             });
         }
         Action::InstallFoundUpdate => {
+            if st.store_packaged {
+                return;
+            }
             if let Some(info) = st.pending_update.clone() {
                 let url = if st.portable {
                     info.portable_url.clone().or(info.setup_url.clone())
@@ -3406,6 +3443,7 @@ fn main() {
             runtime,
             overlay_online: ipc::is_overlay_running(),
             portable: storage::is_portable_mode(),
+            store_packaged: storage::is_store_packaged(),
             avatar_filter: 0,
             widget_cat_filter: 0,
             selected_secret_svc: 0,

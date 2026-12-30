@@ -66,6 +66,7 @@ try {
 
     $setupName = "LumoraIsland-Setup-$version.exe"
     $portableName = "LumoraIsland-Portable-$version.exe"
+    $msixName = "LumoraIsland-Store-$version.msix"
 
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add("## Lumora Island $cleanTag")
@@ -178,9 +179,11 @@ try {
     $lines.Add("### Downloads")
     $lines.Add("- **Setup Installer**: ``$setupName`` (Recommended for full Windows setup and automatic updates)")
     $lines.Add("- **Portable**: ``$portableName`` (Single file you can run anywhere without installing)")
+    $lines.Add("- **Microsoft Store Package**: ``$msixName`` (Unsigned MSIX package built for Microsoft Partner Center)")
 
     $setupPath = Join-Path $RepoRoot (Join-Path $ReleaseDir $setupName)
     $portablePath = Join-Path $RepoRoot (Join-Path $ReleaseDir $portableName)
+    $msixPath = Join-Path $RepoRoot (Join-Path $ReleaseDir $msixName)
     if ((Test-Path $setupPath) -and (Test-Path $portablePath)) {
         $setupHash = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLower()
         $portableHash = (Get-FileHash $portablePath -Algorithm SHA256).Hash.ToLower()
@@ -191,6 +194,10 @@ try {
         $lines.Add('```text')
         $lines.Add("$setupHash  $setupName")
         $lines.Add("$portableHash  $portableName")
+        if (Test-Path $msixPath) {
+            $msixHash = (Get-FileHash $msixPath -Algorithm SHA256).Hash.ToLower()
+            $lines.Add("$msixHash  $msixName")
+        }
         $lines.Add('```')
         $lines.Add("</details>")
     }

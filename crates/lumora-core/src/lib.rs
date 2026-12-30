@@ -237,4 +237,10 @@ mod tests {
         assert_eq!(clean.water_log.ml, 0);
         assert!(clean.settings.prayer_city.is_empty());
     }
+
+    #[test]
+    fn unpackaged_test_runner_reports_non_store_runtime() {
+        // Cargo test binaries run unpackaged unless LUMORA_STORE_BUILD=1 is set at compile time.
+        assert_eq!(storage::is_store_packaged(), option_env!("LUMORA_STORE_BUILD") == Some("1"));
+    }
 }

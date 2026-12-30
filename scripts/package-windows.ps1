@@ -17,6 +17,7 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $RepoRoot
+Remove-Item Env:\LUMORA_STORE_BUILD -ErrorAction SilentlyContinue
 
 try {
     if ([string]::IsNullOrWhiteSpace($Version)) {

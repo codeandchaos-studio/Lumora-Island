@@ -58,6 +58,9 @@ struct DialogState {
 }
 
 pub fn spawn_background_update_check() {
+    if storage::is_store_packaged() {
+        return;
+    }
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(6));
         let settings = storage::load_settings();

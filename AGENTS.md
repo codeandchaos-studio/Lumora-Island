@@ -1,13 +1,20 @@
 # Lumora Island Workspace Guidelines
 
-## End-of-Task Website Sync Rule (Mandatory)
+## End-of-Task Website & Microsoft Store Sync Rules (Mandatory)
 
-At the very end of every final response whenever you make updates, add features, fix bugs/glitches/errors, or prepare a release for Lumora Island, you MUST include a clear **one-line conclusion** telling the user whether they need to update their separate website portal chat (`website/`):
+At the very end of every final response whenever you make updates, add features, fix bugs/glitches/errors, or prepare a release for Lumora Island, you MUST include two clear **one-line / concise conclusions** telling the user whether they need to update their website portal (`website/`) AND Microsoft Store Partner Center:
 
-- **If the change is a major update, full UI redesign, or adds new user-facing features that need updated previews or capability cards on the website portal**, end with:
-  `Website Sync: Update needed. Tell your website chat: "We released vX.Y.Z, check the main app repo and release and update the website."` (replace `vX.Y.Z` with the release version, e.g. `v2.0.0`).
-- **If the change is only a bug fix, glitch fix, error fix, internal change, or patch/minor release without new interactive website demos**, end with:
-  `Website Sync: No manual update needed. The live website updates automatically from GitHub.`
+1. **Website Sync Rule:**
+   - **Major update / UI redesign / new user-facing features**:
+     `Website Sync: Update needed. Tell your website chat: "We released vX.Y.Z, check the main app repo and release and update the website."` (replace `vX.Y.Z` with the release version, e.g. `v1.1.0`).
+   - **Bug fixes, internal changes, or patch/minor releases without new interactive website demos**:
+     `Website Sync: No manual update needed. The live website updates automatically from GitHub.`
+
+2. **Microsoft Store Update Rule (Store ID `9N9QK7WCFTPV`):**
+   - **Whenever a new version or user-facing Store release (`vX.Y.Z`) is built or prepared**, end with:
+     `Store Sync: Update needed -> In Partner Center (Lumora Island / 9N9QK7WCFTPV), click Update -> Packages -> replace with LumoraIsland-Store-X.Y.Z.msix -> Store listings -> update "What's new" -> Submit to the Store.`
+   - **When changes are local-only / unreleased / docs-only without a new version**:
+     `Store Sync: No Store upload needed yet (run .\release patch/minor when ready to publish).`
 
 ## Repository Boundaries
 
