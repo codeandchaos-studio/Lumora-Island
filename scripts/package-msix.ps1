@@ -146,7 +146,11 @@ try {
 
     $manifestSrc = Join-Path $RepoRoot "packaging\msix\AppxManifest.xml"
     $manifestRaw = Get-Content -Path $manifestSrc -Raw -Encoding UTF8
-    $manifestOut = [regex]::Replace($manifestRaw, 'Version="\d+\.\d+\.\d+\.\d+"', "Version=`"$MsixVersion`"", 1)
+    $manifestOut = ([regex]'(?s)(<Identity\b[^>]*?\bVersion=")\d+\.\d+\.\d+\.\d+(")').Replace(
+        $manifestRaw,
+        { param($m) $m.Groups[1].Value + $MsixVersion + $m.Groups[2].Value },
+        1
+    )
     [System.IO.File]::WriteAllText((Join-Path $msixStage "AppxManifest.xml"), $manifestOut, [System.Text.UTF8Encoding]::new($false))
 
     $makeAppx = Find-MakeAppx

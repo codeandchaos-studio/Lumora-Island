@@ -84,9 +84,8 @@ try {
 
     if ($nextVersion -ne $curVersion) {
         # Update workspace version in Cargo.toml (inherited by core, overlay, control, setup)
-        $updatedToml = [regex]::Replace(
+        $updatedToml = ([regex]'(?m)^version\s*=\s*"\d+\.\d+\.\d+"').Replace(
             $cargoToml,
-            '(?m)^version\s*=\s*"\d+\.\d+\.\d+"',
             "version = `"$nextVersion`"",
             1
         )
@@ -118,12 +117,16 @@ try {
             throw "Failed updating Cargo.lock for version $nextVersion."
         }
 
-        # Sync MSIX manifest version
+        # Sync MSIX manifest Identity version only (never MinVersion)
         $manifestPath = Join-Path $RepoRoot "packaging\msix\AppxManifest.xml"
         if (Test-Path $manifestPath) {
-            $manifest = Get-Content $manifestPath -Raw
-            $manifest = [regex]::Replace($manifest, 'Version="\d+\.\d+\.\d+\.\d+"', "Version=`"$nextVersion.0`"", 1)
-            Set-Content -Path $manifestPath -Value $manifest -NoNewline -Encoding UTF8
+            $manifest = Get-Content $manifestPath -Raw -Encoding UTF8
+            $manifest = ([regex]'(?s)(<Identity\b[^>]*?\bVersion=")\d+\.\d+\.\d+\.\d+(")').Replace(
+                $manifest,
+                { param($m) $m.Groups[1].Value + "$nextVersion.0" + $m.Groups[2].Value },
+                1
+            )
+            [System.IO.File]::WriteAllText($manifestPath, $manifest, [System.Text.UTF8Encoding]::new($false))
         }
 
         # Sync README product version and deliverable filenames
